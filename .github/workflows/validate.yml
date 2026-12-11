@@ -1,0 +1,30 @@
+name: Validate WDL and localization
+
+on:
+  pull_request:
+    paths: ['workflows/**', 'tests/test_workflow.py', '.github/workflows/validate.yml']
+  push:
+    branches: [main]
+    paths: ['workflows/**', 'tests/test_workflow.py', '.github/workflows/validate.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  wdl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the WDL checker
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wdl-check"
+          "$RUNNER_TEMP/wdl-check/bin/pip" install miniwdl==1.14.2
+      - name: Check WDL 1.0 and task localization
+        run: |
+          "$RUNNER_TEMP/wdl-check/bin/miniwdl" check workflows/PhecodeXMethylationCV.wdl
+          "$RUNNER_TEMP/wdl-check/bin/python" tests/test_workflow.py \
+            WorkflowTests.test_workflow_keeps_files_typed_and_does_not_write_at_workflow_scope \
+            WorkflowTests.test_localized_files_reach_R_as_literal_named_arguments \
+            WorkflowTests.test_unresolved_cloud_inputs_fail_before_r_starts

@@ -1,0 +1,8 @@
+{
+  "PhecodeXMethylationCV.methylation_bed": "gs://YOUR-BUCKET/cohort.profile.bed.gz",
+  "PhecodeXMethylationCV.covariates": "gs://YOUR-BUCKET/covariates.tsv",
+  "PhecodeXMethylationCV.phenotypes": "gs://YOUR-BUCKET/phecodeX.tsv",
+  "PhecodeXMethylationCV.phecode": "EM_202.2",
+  "PhecodeXMethylationCV.phenotype_encoding": "sparse",
+  "PhecodeXMethylationCV.docker_image": "us-central1-docker.pkg.dev/YOUR-PROJECT/YOUR-REPO/phecode-cv@sha256:REPLACE-WITH-DIGEST"
+}

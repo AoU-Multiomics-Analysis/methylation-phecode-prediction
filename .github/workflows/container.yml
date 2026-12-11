@@ -1,0 +1,97 @@
+name: Phecode prediction container
+
+on:
+  pull_request:
+    paths:
+      - scripts/run_phecode_cv.R
+      - scripts/phecode_cv_models.R
+  push:
+    branches: [main]
+    paths:
+      - scripts/run_phecode_cv.R
+      - scripts/phecode_cv_models.R
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the Linux AMD64 image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            -t phecode-cv:smoke .
+      - name: Run the synthetic CLI smoke test in the image
+        run: |
+          mkdir -p "$RUNNER_TEMP/phecode-smoke-bin"
+          cat > "$RUNNER_TEMP/phecode-smoke-bin/Rscript" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          if [[ "${1:-}" != "$GITHUB_WORKSPACE/scripts/run_phecode_cv.R" ]]; then
+            printf 'Unexpected Rscript argument: %s\n' "${1:-<missing>}" >&2
+            exit 1
+          fi
+          shift
+          exec docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=$GITHUB_WORKSPACE,readonly" \
+            --mount type=bind,source=/tmp,target=/tmp \
+            --workdir "$PWD" --entrypoint Rscript phecode-cv:smoke \
+            /opt/phecode-cv/run_phecode_cv.R "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/phecode-smoke-bin/Rscript"
+          TMPDIR=/tmp PATH="$RUNNER_TEMP/phecode-smoke-bin:$PATH" \
+            python3 tests/test_workflow.py \
+              WorkflowTests.test_cli_smoke \
+              WorkflowTests.test_ragged_bed_fails_before_writing_outputs
+      - name: Save the tested image for publishing
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker save phecode-cv:smoke | gzip -1 > "$RUNNER_TEMP/phecode-cv-image.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: phecode-cv-image
+          path: ${{ runner.temp }}/phecode-cv-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phecode-cv-image
+          path: ${{ runner.temp }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested image and report its digest
+        run: |
+          docker load -i "$RUNNER_TEMP/phecode-cv-image.tar.gz"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          reference="$image:sha-$GITHUB_SHA"
+          docker tag phecode-cv:smoke "$reference"
+          docker push "$reference"
+          digest=$(docker image inspect "$reference" --format '{{index .RepoDigests 0}}')
+          [[ "$digest" == "$image@sha256:"* ]]
+          printf 'Terra Docker image\n\n%s\n' "$digest" >> "$GITHUB_STEP_SUMMARY"
