@@ -4,6 +4,7 @@
 import csv
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -26,6 +27,7 @@ OUTPUTS = {
     "age_band_metrics.tsv",
     "summary_metrics.tsv",
     "run_parameters.tsv",
+    "region_coefficients.tsv",
 }
 
 
@@ -50,8 +52,10 @@ class WorkflowTests(unittest.TestCase):
         for input_name in FILES:
             self.assertIsInstance(document.workflow.available_inputs[input_name].type, WDL.Type.File)
             self.assertIsInstance(task.available_inputs[input_name].type, WDL.Type.File)
-        self.assertEqual(len(document.workflow.outputs), len(OUTPUTS))
-        for output in document.workflow.outputs:
+        expected_outputs = {Path(name).stem for name in OUTPUTS}
+        self.assertEqual({output.name for output in document.workflow.outputs}, expected_outputs)
+        self.assertEqual({output.name for output in task.outputs}, expected_outputs)
+        for output in (*document.workflow.outputs, *task.outputs):
             self.assertIsInstance(output.type, WDL.Type.File)
         pending = [document.workflow]
         while pending:
@@ -144,17 +148,21 @@ class WorkflowTests(unittest.TestCase):
 
     def write_smoke_inputs(self, encoding):
         sample_ids = [f"{number:04}" for number in range(1, 125)]
+        has_region_id = encoding == "binary"
         bed = self.directory / "methylation.bed.gz"
         with gzip.open(bed, "wt", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle, delimiter="\t")
-            writer.writerow(["#chr", "start", "end", "phenotype_id", *sample_ids])
+            metadata = ["#chr", "start", "end"] + (["phenotype_id"] if has_region_id else [])
+            writer.writerow([*metadata, *sample_ids])
             for segment in range(1, 17):
                 values = [
                     "NA" if (sample + 2 * segment) % 37 == 0
                     else f"{0.13 + 0.67 * (sample % 2) + (sample * segment % 13) / 100:.2f}"
                     for sample in range(1, len(sample_ids) + 1)
                 ]
-                writer.writerow(["chr1", 100 * segment, 100 * segment + 50, f"r{segment}", *values])
+                coordinates = ["chr1", 100 * segment, 100 * segment + 50]
+                region_id = [f"{segment:04}"] if has_region_id else []
+                writer.writerow([*coordinates, *region_id, *values])
         covariates = self.directory / "covariates.tsv"
         with covariates.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle, delimiter="\t")
@@ -197,7 +205,7 @@ class WorkflowTests(unittest.TestCase):
                 if encoding == "sparse":
                     exclusions = self.directory / "control_exclusions.txt"
                     exclusions.write_text("EM_202.1\n", encoding="utf-8")
-                    extra_args = ["--control-exclusions-file", str(exclusions)]
+                    extra_args = ["--control-exclusions-file", str(exclusions), "--bed-metadata-columns", "3"]
                 result = self.run_cli(bed, covariates, phenotypes, result_dir, encoding, *extra_args)
                 self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}")
                 self.assertEqual({path.name for path in result_dir.iterdir()}, OUTPUTS)
@@ -207,6 +215,31 @@ class WorkflowTests(unittest.TestCase):
                         tables[filename] = list(csv.DictReader(handle, delimiter="\t"))
                     self.assertTrue(tables[filename], f"No results in {filename}")
                 predictions = tables["predictions.tsv"]
+                coefficients = tables["region_coefficients.tsv"]
+                self.assertEqual(
+                    list(coefficients[0]),
+                    ["fold", "lambda", "region_id", "chromosome", "start", "end", "coefficient"],
+                )
+                fold_metrics = {row["fold"]: row for row in tables["fold_metrics.tsv"]}
+                region_keys = set()
+                for row in coefficients:
+                    start, end = int(row["start"]), int(row["end"])
+                    self.assertEqual(row["chromosome"], "chr1")
+                    self.assertIn(start, range(100, 1700, 100))
+                    self.assertEqual(end, start + 50)
+                    expected_id = f"{start // 100:04}" if encoding == "binary" else f"chr1:{start}-{end}"
+                    self.assertEqual(row["region_id"], expected_id)
+                    self.assertEqual(float(row["lambda"]), float(fold_metrics[row["fold"]]["lambda"]))
+                    coefficient = float(row["coefficient"])
+                    self.assertTrue(math.isfinite(coefficient))
+                    self.assertNotEqual(coefficient, 0)
+                    key = row["fold"], row["chromosome"], start, end
+                    self.assertNotIn(key, region_keys)
+                    region_keys.add(key)
+                for fold, metrics in fold_metrics.items():
+                    self.assertEqual(
+                        sum(row["fold"] == fold for row in coefficients), int(metrics["n_nonzero_segments"])
+                    )
                 self.assertEqual(sorted(row["sample_id"] for row in predictions), expected_ids)
                 self.assertEqual({row["fold"] for row in predictions}, {"1", "2", "3", "4", "5"})
                 for row in predictions:

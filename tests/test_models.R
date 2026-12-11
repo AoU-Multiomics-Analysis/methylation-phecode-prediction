@@ -17,14 +17,16 @@ cohort <- data.frame(
   sex = rep(c("F", "M", "M", "F"), length.out = length(groups))
 )
 m <- matrix(rnorm(22L * nrow(cohort)), nrow = 22L)
-m[1L, ] <- cohort$case + 0.3 * m[1L, ]
+m[1L, ] <- 3 * cohort$case + 0.3 * m[1L, ]
 m[2L, seq(3L, nrow(cohort), by = 5L)] <- NA_real_
+m[3L, ] <- -3 * cohort$case + 0.3 * m[3L, ]
 colnames(m) <- cohort$sample_id
 
 rng_state <- .Random.seed
 result <- run_models(m, cohort, folds = 5L, seed = 17L, max_segments = 15L, threads = 1L)
 p <- result$predictions
 fold_metrics <- result$fold_metrics
+coefficients <- result$region_coefficients
 bands <- result$age_band_metrics
 overall <- subset(result$summary_metrics, age_band == "Overall")
 
@@ -34,6 +36,14 @@ stopifnot(
   identical(p$case, cohort$case),
   all(vapply(split(p$fold, p$group_id), function(fold) length(unique(fold)), integer(1)) == 1L),
   nrow(fold_metrics) == 5L,
+  identical(names(coefficients), c("fold", "lambda", "region_index", "coefficient")),
+  all(is.finite(coefficients$coefficient) & coefficients$coefficient != 0),
+  all(coefficients$region_index %in% seq_len(nrow(m))),
+  any(coefficients$region_index == 1L & coefficients$coefficient > 0),
+  any(coefficients$region_index == 3L & coefficients$coefficient < 0),
+  !anyDuplicated(coefficients[c("fold", "region_index")]),
+  all(coefficients$lambda == fold_metrics$lambda[match(coefficients$fold, fold_metrics$fold)]),
+  all(tabulate(coefficients$fold, nbins = nrow(fold_metrics)) == fold_metrics$n_nonzero_segments),
   all(fold_metrics$tuning_fold != fold_metrics$fold),
   all(fold_metrics$n_cases > 0L & fold_metrics$n_controls > 0L),
   fold_metrics$n_nonzero_segments[fold_metrics$fold == 1L] > 0L,
@@ -56,7 +66,19 @@ recheck <- run_models(altered, cohort, folds = 5L, seed = 17L, max_segments = 15
 stopifnot(
   identical(recheck$predictions$fold, p$fold),
   identical(recheck$fold_metrics$lambda[1L], fold_metrics$lambda[1L]),
+  identical(subset(recheck$region_coefficients, fold == 1L), subset(coefficients, fold == 1L)),
   isTRUE(all.equal(recheck$predictions$p_combined[first], p$p_combined[first]))
+)
+
+# A penalty above the entry value leaves a typed, zero-row region table.
+high_penalty <- c(200, 100)
+zero_region_fit <- fit_paired_split(
+  m, cohort, which(p$fold != 1L), which(p$fold == 1L), max_segments = 15L,
+  lambda = high_penalty, selected_lambda = min(high_penalty)
+)
+stopifnot(
+  identical(zero_region_fit$region_coefficients$region_index, integer()),
+  identical(zero_region_fit$region_coefficients$coefficient, numeric())
 )
 
 invalid <- cohort

@@ -130,6 +130,14 @@ read_methylation <- function(path, metadata, sample_ids, threads, clip) {
       anyDuplicated(bed[coordinates])) {
     stop("The BED must contain unique, valid chromosome, start, and end coordinates.", call. = FALSE)
   }
+
+  coordinate_id <- paste0(chromosome, ":", start, "-", end)
+  region_id <- coordinate_id
+  if ("phenotype_id" %in% metadata) {
+    region_id <- coalesce(na_if(bed$phenotype_id, ""), coordinate_id)
+  }
+  regions <- tibble(region_id = region_id, chromosome = chromosome, start = start, end = end)
+
   for (sample_id in sample_ids) {
     beta <- bed[[sample_id]]
     if (!is.numeric(beta) || any(!is.na(beta) & (!is.finite(beta) | beta < 0 | beta > 1))) {
@@ -138,7 +146,7 @@ read_methylation <- function(path, metadata, sample_ids, threads, clip) {
     beta <- pmin(pmax(beta, clip), 1 - clip)
     bed[[sample_id]] <- log2(beta / (1 - beta))
   }
-  as.matrix(bed[sample_ids])
+  list(values = as.matrix(bed[sample_ids]), regions = regions)
 }
 
 option <- function(name, ...) {
@@ -224,13 +232,19 @@ main <- function(settings) {
   if (!nrow(cohort)) stop("No eligible BED samples remain after matching.", call. = FALSE)
 
   log_step("Read the BED beta values and convert them to M-values.")
-  matrix <- read_methylation(settings$bed, metadata, cohort$sample_id, settings$threads, beta_clip)
+  methylation <- read_methylation(settings$bed, metadata, cohort$sample_id, settings$threads, beta_clip)
   results <- run_models(
-    matrix, cohort, settings$folds, settings$seed, settings$max_segments,
+    methylation$values, cohort, settings$folds, settings$seed, settings$max_segments,
     settings$threads, age_breaks = age_breaks
   )
+  region_fits <- results$region_coefficients
+  results$region_coefficients <- bind_cols(
+    select(region_fits, fold, lambda),
+    methylation$regions[region_fits$region_index, , drop = FALSE],
+    select(region_fits, coefficient)
+  )
 
-  log_step("Write paired predictions and metrics.")
+  log_step("Write paired predictions, metrics, and region coefficients.")
   if (!dir.exists(settings$out_dir) && !dir.create(settings$out_dir, recursive = TRUE)) {
     stop("Cannot create the output directory.", call. = FALSE)
   }

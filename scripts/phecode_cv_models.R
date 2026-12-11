@@ -107,11 +107,17 @@ fit_paired_split <- function(m, cohort, fit_idx, score_idx, max_segments,
     stop("A refit returned a nonfinite prediction.", call. = FALSE)
   }
 
+  weights <- as.numeric(model$beta[segment_columns, lambda_column])
+  retained <- which(weights != 0)
+  region_coefficients <- tibble::tibble(
+    region_index = selected[retained], coefficient = weights[retained]
+  )
+
   list(
     p_age_sex = p_age_sex,
     p_combined = p_combined,
     n_selected_segments = length(selected),
-    n_nonzero_segments = sum(model$beta[segment_columns, lambda_column] != 0)
+    region_coefficients = region_coefficients
   )
 }
 
@@ -229,6 +235,7 @@ run_models <- function(m, cohort, folds, seed, max_segments, threads,
     dplyr::relocate(fold, .after = group_id)
   fold_results <- vector("list", folds)
   band_results <- vector("list", folds)
+  coefficient_results <- vector("list", folds)
 
   # Pass only the outer training data to tuning. Refit on all outer training rows.
   for (outer in fold_ids) {
@@ -252,12 +259,15 @@ run_models <- function(m, cohort, folds, seed, max_segments, threads,
     predictions$p_age_sex[score_idx] <- refit$p_age_sex
     predictions$p_combined[score_idx] <- refit$p_combined
     fold_pred <- predictions[score_idx, , drop = FALSE]
+    coefficient_results[[outer]] <- dplyr::mutate(
+      refit$region_coefficients, fold = outer, lambda = selected_lambda, .before = 1L
+    )
     fold_results[[outer]] <- dplyr::bind_cols(
       tibble::tibble(
         fold = outer, tuning_fold = inner, lambda = selected_lambda,
         n_train = length(fit_idx), n_tune_fit = length(tune_fit), n_tune_score = length(tune_score),
         n_selected_segments = refit$n_selected_segments,
-        n_nonzero_segments = refit$n_nonzero_segments
+        n_nonzero_segments = nrow(refit$region_coefficients)
       ),
       paired_metrics(fold_pred)
     )
@@ -279,6 +289,7 @@ run_models <- function(m, cohort, folds, seed, max_segments, threads,
     predictions = predictions,
     fold_metrics = fold_metrics,
     age_band_metrics = age_band_metrics,
-    summary_metrics = summary_metrics
+    summary_metrics = summary_metrics,
+    region_coefficients = dplyr::bind_rows(coefficient_results)
   )
 }

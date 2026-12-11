@@ -54,6 +54,7 @@ workflow PhecodeXMethylationCV {
         File fold_metrics = RunPhecodeCV.fold_metrics
         File age_band_metrics = RunPhecodeCV.age_band_metrics
         File summary_metrics = RunPhecodeCV.summary_metrics
+        File region_coefficients = RunPhecodeCV.region_coefficients
         File run_parameters = RunPhecodeCV.run_parameters
     }
 }
@@ -142,6 +143,7 @@ task RunPhecodeCV {
         File fold_metrics = "fold_metrics.tsv"
         File age_band_metrics = "age_band_metrics.tsv"
         File summary_metrics = "summary_metrics.tsv"
+        File region_coefficients = "region_coefficients.tsv"
         File run_parameters = "run_parameters.tsv"
     }
 

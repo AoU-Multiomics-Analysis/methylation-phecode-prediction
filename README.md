@@ -50,9 +50,12 @@ The workflow reads the exact target column. If you need a parent phecode to incl
 | `summary_metrics.tsv` | Cross-validated AUC and Brier score for each model, with changes overall and by age band. Positive `auc_gain` and `brier_reduction` favor the combined model. |
 | `fold_metrics.tsv` | Fold and tuning counts, selected `lambda`, segment counts, and paired scores. |
 | `age_band_metrics.tsv` | Paired scores and sample counts for each fold and age band. |
+| `region_coefficients.tsv` | One row per region with a nonzero coefficient in an outer-fold refit. Columns are `fold`, `lambda`, `region_id`, `chromosome`, `start`, `end`, and `coefficient`. |
 | `predictions.tsv` | Sample and group IDs, outcome, covariates, fold, and both out-of-fold probabilities. Keep this file in authorized workspace storage. |
 | `cohort_counts.tsv` | Counts by eligibility status and case label. |
 | `run_parameters.tsv` | Phenotype, model settings, R version, and `glmnet` version. |
+
+`region_coefficients.tsv` uses the BED coordinates and the `phenotype_id` column when available. It uses `chromosome:start-end` as the ID when `phenotype_id` is missing. `coefficient` is the signed change in case log odds per unit of the methylation M-value, on the scale passed to `glmnet`. Each fold has its own fit and `lambda`. If every fold retains zero regions, the file contains its header only.
 
 ## Validation
 
