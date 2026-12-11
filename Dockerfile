@@ -16,4 +16,8 @@ RUN micromamba install --yes --name base --strict-channel-priority \
 # Cromwell can override the micromamba entry point. Keep Rscript on PATH.
 ENV PATH="/opt/conda/bin:${PATH}"
 
+USER root
 COPY --chmod=0644 scripts/run_phecode_cv.R scripts/phecode_cv_models.R /opt/phecode-cv/
+# Give runtime users search permission on the directory that COPY creates.
+RUN chmod 0755 /opt/phecode-cv
+USER $MAMBA_USER
