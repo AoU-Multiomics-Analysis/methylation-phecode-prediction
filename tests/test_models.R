@@ -27,13 +27,15 @@ result <- run_models(m, cohort, folds = 5L, seed = 17L, max_segments = 15L, thre
 p <- result$predictions
 fold_metrics <- result$fold_metrics
 coefficients <- result$region_coefficients
-bands <- result$age_band_metrics
-overall <- subset(result$summary_metrics, age_band == "Overall")
+overall <- result$summary_metrics
 
 stopifnot(
   identical(.Random.seed, rng_state),
   identical(p$sample_id, cohort$sample_id),
   identical(p$case, cohort$case),
+  !"age_band" %in% names(p),
+  is.null(result$age_band_metrics),
+  identical(as.character(overall$age_band), "Overall"),
   all(vapply(split(p$fold, p$group_id), function(fold) length(unique(fold)), integer(1)) == 1L),
   nrow(fold_metrics) == 5L,
   identical(names(coefficients), c("fold", "lambda", "region_index", "coefficient")),
@@ -50,11 +52,26 @@ stopifnot(
   all(fold_metrics$n_nonzero_segments <= fold_metrics$n_selected_segments),
   all(p$p_combined >= 0 & p$p_combined <= 1),
   all(p$p_age_sex >= 0 & p$p_age_sex <= 1),
-  all(is.na(bands$auc_combined[bands$age_band == "<40"])),
-  all(is.finite(bands$brier_combined[bands$age_band == "<40"])),
   isTRUE(all.equal(overall$auc_combined, weighted.mean(fold_metrics$auc_combined, fold_metrics$n_pairs))),
   isTRUE(all.equal(overall$brier_age_sex, weighted.mean(fold_metrics$brier_age_sex,
                                                        fold_metrics$n_cases + fold_metrics$n_controls)))
+)
+
+banded <- run_models(
+  m, cohort, folds = 5L, seed = 17L, max_segments = 15L, threads = 1L, report_age_bands = TRUE
+)
+bands <- banded$age_band_metrics
+expected_bands <- c("<40", "40-49", "50-59", "60-69", "70+")
+stopifnot(
+  identical(banded$predictions[names(p)], p),
+  setequal(banded$predictions$age_band, expected_bands),
+  identical(banded$fold_metrics, fold_metrics),
+  identical(banded$region_coefficients, coefficients),
+  identical(subset(banded$summary_metrics, age_band == "Overall"), overall),
+  setequal(as.character(banded$summary_metrics$age_band), c("Overall", expected_bands)),
+  nrow(bands) == nrow(fold_metrics) * length(expected_bands),
+  all(is.na(bands$auc_combined[bands$age_band == "<40"])),
+  all(is.finite(bands$brier_combined[bands$age_band == "<40"]))
 )
 
 # Changing one scoring sample cannot change another sample's prediction in that fold.

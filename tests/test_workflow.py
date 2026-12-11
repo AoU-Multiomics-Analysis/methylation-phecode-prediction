@@ -20,15 +20,22 @@ FILES = {
     "covariates": "--covariates",
     "phenotypes": "--phenotypes",
 }
-OUTPUTS = {
+DEFAULT_OUTPUTS = {
     "cohort_counts.tsv",
     "predictions.tsv",
     "fold_metrics.tsv",
-    "age_band_metrics.tsv",
     "summary_metrics.tsv",
     "run_parameters.tsv",
     "region_coefficients.tsv",
 }
+AGE_BAND_OUTPUT = "age_band_metrics.tsv"
+OUTPUTS = DEFAULT_OUTPUTS | {AGE_BAND_OUTPUT}
+AGE_BANDS = {"<40", "40-49", "50-59", "60-69", "70+"}
+
+
+def read_tsv(path):
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle, delimiter="\t"))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -52,11 +59,16 @@ class WorkflowTests(unittest.TestCase):
         for input_name in FILES:
             self.assertIsInstance(document.workflow.available_inputs[input_name].type, WDL.Type.File)
             self.assertIsInstance(task.available_inputs[input_name].type, WDL.Type.File)
+        for scope in (document.workflow, task):
+            report_age_bands = scope.available_inputs["report_age_bands"]
+            self.assertIsInstance(report_age_bands.type, WDL.Type.Boolean)
+            self.assertFalse(report_age_bands.expr.literal.value)
         expected_outputs = {Path(name).stem for name in OUTPUTS}
         self.assertEqual({output.name for output in document.workflow.outputs}, expected_outputs)
         self.assertEqual({output.name for output in task.outputs}, expected_outputs)
         for output in (*document.workflow.outputs, *task.outputs):
             self.assertIsInstance(output.type, WDL.Type.File)
+            self.assertEqual(output.type.optional, output.name == "age_band_metrics")
         pending = [document.workflow]
         while pending:
             node = pending.pop()
@@ -78,8 +90,10 @@ class WorkflowTests(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import json, pathlib, sys\n"
             "pathlib.Path('cli-arguments.json').write_text(json.dumps(sys.argv[1:]))\n"
-            f"for name in {sorted(OUTPUTS)!r}:\n"
-            "    pathlib.Path(name).touch()\n",
+            f"for name in {sorted(DEFAULT_OUTPUTS)!r}:\n"
+            "    pathlib.Path(name).touch()\n"
+            "if '--report-age-bands' in sys.argv:\n"
+            f"    pathlib.Path({AGE_BAND_OUTPUT!r}).touch()\n",
             encoding="utf-8",
         )
         stub.chmod(0o755)
@@ -134,6 +148,15 @@ class WorkflowTests(unittest.TestCase):
             exclusions.read_text(encoding="utf-8").splitlines(), inputs["control_exclusion_phecodes"]
         )
         self.assertFalse((self.directory / "SHELL_RAN").exists())
+        self.assertNotIn("--report-age-bands", args)
+        self.assertFalse((self.directory / AGE_BAND_OUTPUT).exists())
+
+        inputs["report_age_bands"] = True
+        result = self.run_localized_task(inputs, localized)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = json.loads((self.directory / "cli-arguments.json").read_text(encoding="utf-8"))
+        self.assertIn("--report-age-bands", args)
+        self.assertTrue((self.directory / AGE_BAND_OUTPUT).is_file())
 
     def test_unresolved_cloud_inputs_fail_before_r_starts(self):
         inputs, localized = self.localized_inputs()
@@ -208,13 +231,16 @@ class WorkflowTests(unittest.TestCase):
                     extra_args = ["--control-exclusions-file", str(exclusions), "--bed-metadata-columns", "3"]
                 result = self.run_cli(bed, covariates, phenotypes, result_dir, encoding, *extra_args)
                 self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}")
-                self.assertEqual({path.name for path in result_dir.iterdir()}, OUTPUTS)
+                self.assertEqual({path.name for path in result_dir.iterdir()}, DEFAULT_OUTPUTS)
                 tables = {}
-                for filename in OUTPUTS:
-                    with (result_dir / filename).open(encoding="utf-8", newline="") as handle:
-                        tables[filename] = list(csv.DictReader(handle, delimiter="\t"))
+                for filename in DEFAULT_OUTPUTS:
+                    tables[filename] = read_tsv(result_dir / filename)
                     self.assertTrue(tables[filename], f"No results in {filename}")
                 predictions = tables["predictions.tsv"]
+                self.assertIn("age", predictions[0])
+                self.assertNotIn("age_band", predictions[0])
+                overall_rows = tables["summary_metrics.tsv"]
+                self.assertEqual([row["age_band"] for row in overall_rows], ["Overall"])
                 coefficients = tables["region_coefficients.tsv"]
                 self.assertEqual(
                     list(coefficients[0]),
@@ -249,8 +275,7 @@ class WorkflowTests(unittest.TestCase):
                         self.assertTrue(0 <= float(row[column]) <= 1, column)
 
                 if encoding == "binary":
-                    overall = next(row for row in tables["summary_metrics.tsv"]
-                                   if row["age_band"] == "Overall")
+                    overall = overall_rows[0]
                     self.assertAlmostEqual(float(overall["auc_combined"]), 1.0)
                     self.assertGreater(float(overall["auc_gain"]), 0.1)
                     for fold in {row["fold"] for row in predictions}:
@@ -259,6 +284,28 @@ class WorkflowTests(unittest.TestCase):
                         controls = [float(row["p_combined"]) for row in predictions
                                     if row["fold"] == fold and row["case"] == "0"]
                         self.assertGreater(min(cases), max(controls), f"fold {fold}")
+
+                    banded_dir = self.directory / "age-band-results"
+                    banded = self.run_cli(
+                        bed, covariates, phenotypes, banded_dir, encoding, "--report-age-bands"
+                    )
+                    self.assertEqual(banded.returncode, 0, f"{banded.stdout}\n{banded.stderr}")
+                    self.assertEqual({path.name for path in banded_dir.iterdir()}, OUTPUTS)
+                    for filename in ("fold_metrics.tsv", "region_coefficients.tsv"):
+                        self.assertEqual(
+                            (result_dir / filename).read_bytes(), (banded_dir / filename).read_bytes()
+                        )
+                    summary = read_tsv(banded_dir / "summary_metrics.tsv")
+                    self.assertEqual({row["age_band"] for row in summary}, AGE_BANDS | {"Overall"})
+                    self.assertEqual(next(row for row in summary if row["age_band"] == "Overall"), overall)
+                    age_metrics = read_tsv(banded_dir / AGE_BAND_OUTPUT)
+                    self.assertEqual(
+                        {(row["fold"], row["age_band"]) for row in age_metrics},
+                        {(fold, age_band) for fold in fold_metrics for age_band in AGE_BANDS},
+                    )
+                    banded_predictions = read_tsv(banded_dir / "predictions.tsv")
+                    self.assertEqual({row.pop("age_band") for row in banded_predictions}, AGE_BANDS)
+                    self.assertEqual(banded_predictions, predictions)
 
     def test_ragged_bed_fails_before_writing_outputs(self):
         bed, covariates, phenotypes, _ = self.write_smoke_inputs("binary")

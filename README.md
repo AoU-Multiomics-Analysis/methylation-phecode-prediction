@@ -34,6 +34,7 @@ The workflow reads the exact target column. If you need a parent phecode to incl
 | `group_column` | unset | Column in the covariates for donor or another group that must stay in one fold. The group must have a consistent outcome. Without this input, each sample ID is a separate group. |
 | `folds`, `seed` | `5`, `123` | Number of case-stratified scoring folds and random seed. Use at least three folds and at least one case and one control group per fold. Each fitting split needs at least two samples per class. |
 | `max_segments` | `50000` | Maximum number of variable segments per fit. |
+| `report_age_bands` | `false` | Set to `true` to report metrics by age band in addition to the overall results. |
 | `bed_metadata_columns` | `4` | Number of BED columns before the sample IDs. Keep chromosome, start, and end first. |
 | `cpu`, `memory_gib`, `disk_gb` | `1`, `48`, `100` | VM resources. The R reader can use the requested CPUs. The fits run in sequence. Increase memory and disk for large BED files. `max_segments` limits each fit. The reader loads the eligible samples for all BED segments. |
 
@@ -43,13 +44,15 @@ The workflow reads the exact target column. If you need a parent phecode to incl
 2. For each outer fold, the next fold in order selects `lambda` by Brier score. The first fold serves as the tuning fold when the last fold is scored.
 3. The workflow fits both models again on all samples outside the outer scoring fold. The combined model applies a penalty only to the methylation coefficients and fixes elastic net `alpha` at 0.5.
 4. In both the tuning fit and the outer refit, the workflow ranks segments by variance in the fitting samples and fills missing values with the fitting means. It converts beta values to log2 odds after clipping them to `[0.005, 0.995]`.
-5. The workflow calculates paired AUC and Brier scores overall and in the age bands `<40`, `40–49`, `50–59`, `60–69`, and `70+`. One-class fold-band groups have missing AUC. To combine folds, it weights AUC by the number of within-fold case–control pairs and Brier score by the number of samples. The `Overall` row includes within-fold pairs across ages.
+5. The workflow calculates paired AUC and Brier scores overall. To combine folds, it weights AUC by the number of within-fold case–control pairs and Brier score by the number of samples. The `Overall` row includes within-fold pairs across ages.
+
+Set `report_age_bands` to `true` to evaluate the same predictions within `<40`, `40–49`, `50–59`, `60–69`, and `70+`. A fold-band group with only one class has a missing AUC. For the standalone R script, use `--report-age-bands` to enable this report.
 
 | Output | Contents |
 |---|---|
-| `summary_metrics.tsv` | Cross-validated AUC and Brier score for each model, with changes overall and by age band. Positive `auc_gain` and `brier_reduction` favor the combined model. |
+| `summary_metrics.tsv` | Cross-validated AUC and Brier score for each model, with changes overall. Age-band rows are included when enabled. Positive `auc_gain` and `brier_reduction` favor the combined model. |
 | `fold_metrics.tsv` | Fold and tuning counts, selected `lambda`, segment counts, and paired scores. |
-| `age_band_metrics.tsv` | Paired scores and sample counts for each fold and age band. |
+| `age_band_metrics.tsv` | Paired scores and sample counts for each fold and age band. This file is available when `report_age_bands` is `true`. |
 | `region_coefficients.tsv` | One row per region with a nonzero coefficient in an outer-fold refit. Columns are `fold`, `lambda`, `region_id`, `chromosome`, `start`, `end`, and `coefficient`. |
 | `predictions.tsv` | Sample and group IDs, outcome, covariates, fold, and both out-of-fold probabilities. Keep this file in authorized workspace storage. |
 | `cohort_counts.tsv` | Counts by eligibility status and case label. |

@@ -169,6 +169,8 @@ parse_settings <- function() {
     option("folds", type = "integer", default = 5L),
     option("seed", type = "integer", default = 123L),
     option("max-segments", type = "integer", default = 50000L),
+    option("report-age-bands", action = "store_true", default = FALSE,
+           help = "Also report age-band metrics"),
     option("bed-metadata-columns", type = "integer", default = 4L),
     option("threads", type = "integer", default = 1L),
     option("out-dir", default = ".")
@@ -235,7 +237,7 @@ main <- function(settings) {
   methylation <- read_methylation(settings$bed, metadata, cohort$sample_id, settings$threads, beta_clip)
   results <- run_models(
     methylation$values, cohort, settings$folds, settings$seed, settings$max_segments,
-    settings$threads, age_breaks = age_breaks
+    settings$threads, age_breaks = age_breaks, report_age_bands = settings$report_age_bands
   )
   region_fits <- results$region_coefficients
   results$region_coefficients <- bind_cols(
@@ -251,13 +253,15 @@ main <- function(settings) {
   parameters <- tibble(
     parameter = c("phecode", "phenotype_encoding", "control_exclusion_phecodes", "group_column",
                   "covariate_id_column", "phenotype_id_column", "age_column", "sex_column",
-                  "folds", "seed", "max_segments", "age_band_breaks", "bed_metadata_columns",
+                  "folds", "seed", "max_segments", "report_age_bands", "age_band_breaks",
+                  "bed_metadata_columns",
                   "beta_clip", "threads", "r_version", "glmnet_version"),
     value = c(settings$phecode, settings$phenotype_encoding, paste(exclusion_codes, collapse = ","),
               if (is.null(settings$group_column)) settings$covariate_id_column else settings$group_column,
               settings$covariate_id_column, settings$phenotype_id_column, settings$age_column,
               settings$sex_column,
-              settings$folds, settings$seed, settings$max_segments, paste(age_breaks, collapse = ","),
+              settings$folds, settings$seed, settings$max_segments, settings$report_age_bands,
+              if (settings$report_age_bands) paste(age_breaks, collapse = ",") else "",
               settings$bed_metadata_columns, beta_clip, settings$threads, as.character(getRversion()),
               as.character(utils::packageVersion("glmnet")))
   )

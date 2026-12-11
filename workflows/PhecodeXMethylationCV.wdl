@@ -19,6 +19,7 @@ workflow PhecodeXMethylationCV {
         Int folds = 5
         Int seed = 123
         Int max_segments = 50000
+        Boolean report_age_bands = false
         Int bed_metadata_columns = 4
         Int cpu = 1
         Int memory_gib = 48
@@ -42,6 +43,7 @@ workflow PhecodeXMethylationCV {
             folds = folds,
             seed = seed,
             max_segments = max_segments,
+            report_age_bands = report_age_bands,
             bed_metadata_columns = bed_metadata_columns,
             cpu = cpu,
             memory_gib = memory_gib,
@@ -52,7 +54,7 @@ workflow PhecodeXMethylationCV {
         File cohort_counts = RunPhecodeCV.cohort_counts
         File predictions = RunPhecodeCV.predictions
         File fold_metrics = RunPhecodeCV.fold_metrics
-        File age_band_metrics = RunPhecodeCV.age_band_metrics
+        File? age_band_metrics = RunPhecodeCV.age_band_metrics
         File summary_metrics = RunPhecodeCV.summary_metrics
         File region_coefficients = RunPhecodeCV.region_coefficients
         File run_parameters = RunPhecodeCV.run_parameters
@@ -78,6 +80,7 @@ task RunPhecodeCV {
         Int folds = 5
         Int seed = 123
         Int max_segments = 50000
+        Boolean report_age_bands = false
         Int bed_metadata_columns = 4
         Int cpu = 1
         Int memory_gib = 48
@@ -131,9 +134,17 @@ task RunPhecodeCV {
             cp -- "~{write_lines(control_exclusion_phecodes)}" control_exclusions.txt
             args+=(--control-exclusions-file control_exclusions.txt)
         fi
+        report_bands=~{if report_age_bands then "true" else "false"}
+        if "$report_bands"; then
+            args+=(--report-age-bands)
+        fi
 
         echo '[phecode-cv] Start cross-validation.'
         Rscript /opt/phecode-cv/run_phecode_cv.R "${args[@]}"
+        if "$report_bands" && [[ ! -f age_band_metrics.tsv ]]; then
+            echo '[phecode-cv] Requested age-band metrics are missing.' >&2
+            exit 1
+        fi
         echo '[phecode-cv] Cross-validation complete.'
     >>>
 
@@ -141,7 +152,7 @@ task RunPhecodeCV {
         File cohort_counts = "cohort_counts.tsv"
         File predictions = "predictions.tsv"
         File fold_metrics = "fold_metrics.tsv"
-        File age_band_metrics = "age_band_metrics.tsv"
+        File? age_band_metrics = "age_band_metrics.tsv"
         File summary_metrics = "summary_metrics.tsv"
         File region_coefficients = "region_coefficients.tsv"
         File run_parameters = "run_parameters.tsv"

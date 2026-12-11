@@ -197,7 +197,7 @@ label_age_bands <- function(age, age_breaks) {
 }
 
 run_models <- function(m, cohort, folds, seed, max_segments, threads,
-                       age_breaks = c(40, 50, 60, 70)) {
+                       age_breaks = c(40, 50, 60, 70), report_age_bands = FALSE) {
   check_integer_option(folds, "folds", 3L)
   check_integer_option(seed, "seed", 0L)
   check_integer_option(max_segments, "max_segments", 2L)
@@ -225,16 +225,14 @@ run_models <- function(m, cohort, folds, seed, max_segments, threads,
   if (!is.null(colnames(m)) && !identical(colnames(m), cohort$sample_id)) {
     stop("Methylation sample columns must match the cohort sample IDs in order.", call. = FALSE)
   }
-  age_band <- label_age_bands(cohort$age, age_breaks)
   fold <- assign_folds(cohort, folds, seed)
   fold_ids <- seq_len(folds)
   tuning_folds <- c(fold_ids[-1L], fold_ids[1L])
   predictions <- dplyr::mutate(
-    cohort, fold = fold, age_band = age_band, p_age_sex = NA_real_, p_combined = NA_real_
+    cohort, fold = fold, p_age_sex = NA_real_, p_combined = NA_real_
   ) |>
     dplyr::relocate(fold, .after = group_id)
   fold_results <- vector("list", folds)
-  band_results <- vector("list", folds)
   coefficient_results <- vector("list", folds)
 
   # Pass only the outer training data to tuning. Refit on all outer training rows.
@@ -271,25 +269,30 @@ run_models <- function(m, cohort, folds, seed, max_segments, threads,
       ),
       paired_metrics(fold_pred)
     )
-    band_results[[outer]] <- dplyr::group_by(fold_pred, age_band, .drop = FALSE) |>
-      dplyr::group_modify(~ paired_metrics(.x)) |>
-      dplyr::ungroup() |>
-      dplyr::mutate(fold = outer, .before = 1L)
   }
 
   fold_metrics <- dplyr::bind_rows(fold_results)
-  age_band_metrics <- dplyr::bind_rows(band_results)
-  summary_metrics <- dplyr::bind_rows(
-    dplyr::mutate(summarize_paired_metrics(fold_metrics), age_band = "Overall", .before = 1L),
-    dplyr::group_by(age_band_metrics, age_band, .drop = FALSE) |>
-      dplyr::group_modify(~ summarize_paired_metrics(.x)) |>
-      dplyr::ungroup()
+  overall <- dplyr::mutate(
+    summarize_paired_metrics(fold_metrics), age_band = "Overall", .before = 1L
   )
-  list(
+  results <- list(
     predictions = predictions,
     fold_metrics = fold_metrics,
-    age_band_metrics = age_band_metrics,
-    summary_metrics = summary_metrics,
+    summary_metrics = overall,
     region_coefficients = dplyr::bind_rows(coefficient_results)
   )
+
+  if (report_age_bands) {
+    results$predictions <- dplyr::mutate(
+      predictions, age_band = label_age_bands(age, age_breaks), .before = p_age_sex
+    )
+    results$age_band_metrics <- dplyr::group_by(results$predictions, fold, age_band, .drop = FALSE) |>
+      dplyr::group_modify(~ paired_metrics(.x)) |>
+      dplyr::ungroup()
+    band_summary <- dplyr::group_by(results$age_band_metrics, age_band, .drop = FALSE) |>
+      dplyr::group_modify(~ summarize_paired_metrics(.x)) |>
+      dplyr::ungroup()
+    results$summary_metrics <- dplyr::bind_rows(overall, band_summary)
+  }
+  results
 }
