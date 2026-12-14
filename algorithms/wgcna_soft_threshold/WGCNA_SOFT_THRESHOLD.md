@@ -36,7 +36,7 @@ Replace the file, image, and covariate values with those for the cohort. Set `cl
 
 ## Publish the image and run the Terra smoke test
 
-The [GitHub Actions workflow](../../.github/workflows/wgcna-soft-threshold-smoke.yml) builds a Linux AMD64 image and runs the parity and synthetic pipeline checks in that image. Successful builds on the default branch or `codex/wgcna-soft-threshold` publish the tested image to `ghcr.io/aou-multiomics-analysis/wgcna-soft-threshold`. Use the image reference with its `sha256` digest from the Actions run summary. Terra needs pull access to the package. [GitHub Container Registry permissions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+The [GitHub Actions workflow](../../.github/workflows/wgcna-soft-threshold-smoke.yml) builds a Linux AMD64 image and runs the parity and synthetic pipeline checks in that image. Changes to packaged scripts trigger the build. Use manual dispatch for image definition changes after the workflow is on the default branch. Successful builds on the default branch or `codex/wgcna-soft-threshold` publish the tested image to `ghcr.io/aou-multiomics-analysis/wgcna-soft-threshold`. Use the image reference with its `sha256` digest from the Actions run summary. Terra needs pull access to the package. [GitHub Container Registry permissions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Generate the synthetic files and Terra input JSON with the published digest and the target workspace bucket prefix.
 

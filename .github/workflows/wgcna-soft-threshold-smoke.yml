@@ -4,14 +4,12 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - algorithms/wgcna_soft_threshold/Dockerfile
       - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
       - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
       - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
       - algorithms/wgcna_soft_threshold/scripts/cluster_modules.R
   push:
     paths:
-      - algorithms/wgcna_soft_threshold/Dockerfile
       - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
       - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
       - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
