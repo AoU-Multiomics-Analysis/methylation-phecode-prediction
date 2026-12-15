@@ -1,0 +1,108 @@
+name: WGCNA soft-threshold image
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
+      - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
+      - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
+      - algorithms/wgcna_soft_threshold/scripts/cluster_modules.R
+  push:
+    paths:
+      - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
+      - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
+      - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
+      - algorithms/wgcna_soft_threshold/scripts/cluster_modules.R
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check WDL 1.0
+        run: |
+          python -m pip install miniwdl==1.14.2
+          miniwdl check --strict algorithms/wgcna_soft_threshold/WgcnaSoftThreshold.wdl
+          miniwdl check --strict algorithms/wgcna_soft_threshold/WgcnaModules.wdl
+      - name: Build the test image
+        run: |
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag wgcna-soft-threshold:smoke algorithms/wgcna_soft_threshold
+      - name: Check correlation parity in the image
+        run: |
+          docker run --rm --volume "$PWD/algorithms/wgcna_soft_threshold:/project:ro" \
+            --workdir /tmp wgcna-soft-threshold:smoke Rscript --vanilla /project/tests/test_scan.R
+      - name: Check task localization and the synthetic pipeline
+        env:
+          WGCNA_TEST_IMAGE: wgcna-soft-threshold:smoke
+        run: python algorithms/wgcna_soft_threshold/tests/test_workflow.py -v
+      - name: Save the tested image for publishing
+        if: >-
+          github.event_name != 'pull_request' && github.ref_type == 'branch' &&
+          (github.ref_name == github.event.repository.default_branch ||
+           github.ref_name == 'codex/wgcna-soft-threshold')
+        run: docker save wgcna-soft-threshold:smoke | gzip -1 > "$RUNNER_TEMP/wgcna-image.tar.gz"
+      - uses: actions/upload-artifact@v4
+        if: >-
+          github.event_name != 'pull_request' && github.ref_type == 'branch' &&
+          (github.ref_name == github.event.repository.default_branch ||
+           github.ref_name == 'codex/wgcna-soft-threshold')
+        with:
+          name: wgcna-image
+          path: ${{ runner.temp }}/wgcna-image.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    if: >-
+      github.event_name != 'pull_request' && github.ref_type == 'branch' &&
+      (github.ref_name == github.event.repository.default_branch ||
+       github.ref_name == 'codex/wgcna-soft-threshold')
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: wgcna-image
+          path: ${{ runner.temp }}
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested image and report its digest
+        run: |
+          docker load --input "$RUNNER_TEMP/wgcna-image.tar.gz"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/wgcna-soft-threshold"
+          reference="$image:sha-$GITHUB_SHA"
+          docker tag wgcna-soft-threshold:smoke "$reference"
+          docker push "$reference" | tee "$RUNNER_TEMP/wgcna-docker-push.log"
+          digest=$(awk '$2 == "digest:" && $4 == "size:" { print $3 }' \
+            "$RUNNER_TEMP/wgcna-docker-push.log")
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'The registry did not return a single SHA-256 image digest.' >&2
+            exit 1
+          fi
+          printf 'Terra Docker image\n\n%s@%s\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          docker manifest inspect "$image@$digest" >/dev/null
