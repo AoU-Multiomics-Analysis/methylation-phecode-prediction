@@ -14,11 +14,13 @@ workflow WgcnaSoftThreshold {
         Int correlation_block_size = 500
         Int adjustment_memory_gb = 32
         Int adjustment_disk_gb = 100
-        Int scan_cpu = 4
-        Int scan_memory_gb = 16
+        Int scan_cpu = 1
+        Int scan_memory_gb = 32
+        Int? signed_scan_memory_gb
+        Int? unsigned_scan_memory_gb
         Int scan_disk_gb = 40
-        Int summary_memory_gb = 16
-        Int summary_disk_gb = 40
+        Int summary_memory_gb = 4
+        Int summary_disk_gb = 10
         String? cluster_network
         Int? cluster_power
         Int cluster_max_block_size = 3000
@@ -32,34 +34,67 @@ workflow WgcnaSoftThreshold {
     Boolean run_clustering = defined(cluster_network) || defined(cluster_power)
     String selected_network = select_first([cluster_network, ""])
     Int selected_power = select_first([cluster_power, 0])
-    Int preparation_memory_gb = if adjustment_memory_gb > scan_memory_gb then adjustment_memory_gb else scan_memory_gb
-    Int preparation_disk_gb = if adjustment_disk_gb > scan_disk_gb then adjustment_disk_gb else scan_disk_gb
+    Boolean cluster_settings_valid = !run_clustering || (
+        (selected_network == "signed" || selected_network == "unsigned") &&
+        selected_power >= 1 && selected_power <= 30
+    )
 
-    call RunSoftThreshold {
+    call PrepareResiduals {
         input:
             methylation = methylation,
             covariates = covariates,
             donor_id_column = donor_id_column,
             covariate_columns = covariate_columns,
             categorical_covariates = categorical_covariates,
+            cluster_settings_valid = cluster_settings_valid,
+            docker_image = docker_image,
+            memory_gb = adjustment_memory_gb,
+            disk_gb = adjustment_disk_gb
+    }
+
+    call ScanNetwork as SignedScan {
+        input:
+            residuals = PrepareResiduals.residuals,
+            network = "signed",
             block_size = correlation_block_size,
             correlation = correlation,
             max_p_outliers = max_p_outliers,
             fit_cutoff = fit_cutoff,
-            run_clustering = run_clustering,
-            cluster_network = selected_network,
-            cluster_power = selected_power,
             docker_image = docker_image,
             cpu = scan_cpu,
-            memory_gb = if summary_memory_gb > preparation_memory_gb then summary_memory_gb else preparation_memory_gb,
-            disk_gb = if summary_disk_gb > preparation_disk_gb then summary_disk_gb else preparation_disk_gb
+            memory_gb = select_first([signed_scan_memory_gb, scan_memory_gb]),
+            disk_gb = scan_disk_gb
+    }
+
+    call ScanNetwork as UnsignedScan {
+        input:
+            residuals = PrepareResiduals.residuals,
+            network = "unsigned",
+            block_size = correlation_block_size,
+            correlation = correlation,
+            max_p_outliers = max_p_outliers,
+            fit_cutoff = fit_cutoff,
+            docker_image = docker_image,
+            cpu = scan_cpu,
+            memory_gb = select_first([unsigned_scan_memory_gb, scan_memory_gb]),
+            disk_gb = scan_disk_gb
+    }
+
+    call SummarizeScans {
+        input:
+            signed_table = SignedScan.scan_table,
+            unsigned_table = UnsignedScan.scan_table,
+            fit_cutoff = fit_cutoff,
+            docker_image = docker_image,
+            memory_gb = summary_memory_gb,
+            disk_gb = summary_disk_gb
     }
 
     if (run_clustering) {
         call ClusterModules {
             input:
-                residuals = RunSoftThreshold.residuals,
-                scan_table = RunSoftThreshold.combined_table,
+                residuals = PrepareResiduals.residuals,
+                scan_table = SummarizeScans.combined_table,
                 network = selected_network,
                 power = selected_power,
                 correlation = correlation,
@@ -75,36 +110,29 @@ workflow WgcnaSoftThreshold {
     }
 
     output {
-        File residuals = RunSoftThreshold.residuals
-        File residualization_qc = RunSoftThreshold.residualization_qc
-        File signed_table = RunSoftThreshold.signed_table
-        File unsigned_table = RunSoftThreshold.unsigned_table
-        File combined_table = RunSoftThreshold.combined_table
-        File power_recommendations = RunSoftThreshold.power_recommendations
-        File soft_threshold_fit_plot = RunSoftThreshold.soft_threshold_fit_plot
-        File connectivity_plot = RunSoftThreshold.connectivity_plot
+        File residuals = PrepareResiduals.residuals
+        File residualization_qc = PrepareResiduals.residualization_qc
+        File signed_table = SignedScan.scan_table
+        File unsigned_table = UnsignedScan.scan_table
+        File combined_table = SummarizeScans.combined_table
+        File power_recommendations = SummarizeScans.power_recommendations
+        File soft_threshold_fit_plot = SummarizeScans.soft_threshold_fit_plot
+        File connectivity_plot = SummarizeScans.connectivity_plot
         File? module_object = ClusterModules.module_object
         File? module_assignments = ClusterModules.module_assignments
         File? module_eigengenes = ClusterModules.module_eigengenes
     }
 }
 
-task RunSoftThreshold {
+task PrepareResiduals {
     input {
         File methylation
         File covariates
         String donor_id_column
         Array[String]+ covariate_columns
         Array[String] categorical_covariates
-        Int block_size
-        String correlation
-        Float max_p_outliers
-        Float fit_cutoff
-        Boolean run_clustering
-        String cluster_network
-        Int cluster_power
+        Boolean cluster_settings_valid = true
         String docker_image
-        Int cpu
         Int memory_gb
         Int disk_gb
     }
@@ -119,26 +147,10 @@ task RunSoftThreshold {
                 exit 1
             fi
         done
-
-        correlation='~{sub(correlation, "'", "'\"'\"'")}'
-        case "$correlation" in
-            pearson|bicor) ;;
-            *) echo '[adjust] Set correlation to pearson or bicor.' >&2; exit 1 ;;
-        esac
-        cluster_network='~{sub(cluster_network, "'", "'\"'\"'")}'
-        cluster_power='~{cluster_power}'
-        if [[ '~{run_clustering}' == true ]] &&
-           { [[ "$cluster_network" != signed && "$cluster_network" != unsigned ]] ||
-             (( cluster_power < 1 || cluster_power > 30 )); }; then
+        if [[ '~{cluster_settings_valid}' != true ]]; then
             echo '[adjust] Set both cluster_network (signed or unsigned) and cluster_power (1 to 30).' >&2
             exit 1
         fi
-        awk -v cutoff='~{fit_cutoff}' -v outliers='~{max_p_outliers}' 'BEGIN {
-            if (cutoff <= 0 || cutoff >= 1 || outliers < 0 || outliers > 1) {
-                print "[adjust] Set fit_cutoff in (0, 1) and max_p_outliers in [0, 1]." > "/dev/stderr"
-                exit 1
-            }
-        }'
 
         echo '[adjust] Fit covariates for each segment.'
         export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
@@ -148,18 +160,56 @@ task RunSoftThreshold {
             --donor-id-column '~{sub(donor_id_column, "'", "'\"'\"'")}' \
             --covariate-columns "~{write_lines(covariate_columns)}" \
             --categorical-columns "~{write_lines(categorical_covariates)}" \
-            --block-size '~{block_size}'
+            --block-size 500
         echo '[adjust] Saved residual matrix and covariate fit statistics.'
+    >>>
 
-        echo '[scan] Run native WGCNA for signed and unsigned networks.'
+    runtime {
+        docker: docker_image
+        cpu: 1
+        memory: "~{memory_gb} GB"
+        disks: "local-disk ~{disk_gb} HDD"
+    }
+
+    output {
+        File residuals = "residuals.rds"
+        File residualization_qc = "residualization_qc.tsv"
+    }
+}
+
+task ScanNetwork {
+    input {
+        File residuals
+        String network
+        Int block_size
+        String correlation
+        Float max_p_outliers
+        Float fit_cutoff
+        String docker_image
+        Int cpu
+        Int memory_gb
+        Int disk_gb
+    }
+
+    command <<<
+        set -euo pipefail
+        residuals='~{sub("~{residuals}", "'", "'\"'\"'")}'
+        if [[ "$residuals" == *://* || ! -f "$residuals" || ! -r "$residuals" ]]; then
+            printf '[scan] Localization error. Cannot read local file %s\n' "$residuals" >&2
+            exit 1
+        fi
+
+        network='~{sub(network, "'", "'\"'\"'")}'
+        printf '[scan] Run native WGCNA for the %s network with one worker.\n' "$network"
+        export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
         Rscript --vanilla /opt/wgcna/scan_connectivity.R \
-            --residuals residuals.rds \
+            --residuals "$residuals" \
+            --network "$network" \
             --block-size '~{block_size}' \
-            --threads '~{cpu}' \
-            --correlation "$correlation" \
+            --correlation '~{sub(correlation, "'", "'\"'\"'")}' \
             --max-p-outliers '~{max_p_outliers}' \
             --fit-cutoff '~{fit_cutoff}'
-        echo '[scan] Saved signed and unsigned threshold tables and diagnostic plots.'
+        printf '[scan] Saved the %s threshold table.\n' "$network"
     >>>
 
     runtime {
@@ -170,10 +220,47 @@ task RunSoftThreshold {
     }
 
     output {
-        File residuals = "residuals.rds"
-        File residualization_qc = "residualization_qc.tsv"
-        File signed_table = "signed.tsv"
-        File unsigned_table = "unsigned.tsv"
+        File scan_table = network + ".tsv"
+    }
+}
+
+task SummarizeScans {
+    input {
+        File signed_table
+        File unsigned_table
+        Float fit_cutoff
+        String docker_image
+        Int memory_gb
+        Int disk_gb
+    }
+
+    command <<<
+        set -euo pipefail
+        signed_table='~{sub("~{signed_table}", "'", "'\"'\"'")}'
+        unsigned_table='~{sub("~{unsigned_table}", "'", "'\"'\"'")}'
+        for input_file in "$signed_table" "$unsigned_table"; do
+            if [[ "$input_file" == *://* || ! -f "$input_file" || ! -r "$input_file" ]]; then
+                printf '[summary] Localization error. Cannot read local file %s\n' "$input_file" >&2
+                exit 1
+            fi
+        done
+
+        echo '[summary] Combine the signed and unsigned WGCNA threshold tables.'
+        Rscript --vanilla /opt/wgcna/report_scan.R \
+            --signed "$signed_table" \
+            --unsigned "$unsigned_table" \
+            --fit-cutoff '~{fit_cutoff}'
+        echo '[summary] Saved the combined table, power recommendations, and diagnostic plots.'
+    >>>
+
+    runtime {
+        docker: docker_image
+        cpu: 1
+        memory: "~{memory_gb} GB"
+        disks: "local-disk ~{disk_gb} HDD"
+    }
+
+    output {
         File combined_table = "soft_threshold_scan.tsv"
         File power_recommendations = "power_recommendations.tsv"
         File soft_threshold_fit_plot = "soft_threshold_fit.png"

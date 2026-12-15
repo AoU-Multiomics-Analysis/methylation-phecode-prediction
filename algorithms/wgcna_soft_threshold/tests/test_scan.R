@@ -1,19 +1,40 @@
 #!/usr/bin/env Rscript
 
 test_file <- sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))
-scan_script <- normalizePath(file.path(dirname(test_file), "..", "scripts", "scan_connectivity.R"))
+script_dir <- normalizePath(file.path(dirname(test_file), "..", "scripts"))
+scan_script <- file.path(script_dir, "scan_connectivity.R")
+report_script <- file.path(script_dir, "report_scan.R")
 
-run_scan <- function(directory, residual_path, method = "pearson", threads = 1L, cutoff = 0.80) {
+run_script <- function(directory, script, args) {
   previous_dir <- setwd(directory)
   on.exit(setwd(previous_dir))
-  args <- c("--vanilla", scan_script, "--residuals", residual_path, "--block-size", "11",
-            "--threads", threads, "--correlation", method, "--max-p-outliers", "0.05",
-            "--fit-cutoff", cutoff)
   suppressWarnings(system2(
-    file.path(R.home("bin"), "Rscript"), shQuote(args),
+    file.path(R.home("bin"), "Rscript"),
+    shQuote(c("--vanilla", script, args)),
     stdout = TRUE, stderr = TRUE,
     env = c("OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1", "MKL_NUM_THREADS=1")
   ))
+}
+
+run_scan <- function(directory, residual_path, network = "signed",
+                     method = "pearson", cutoff = 0.80) {
+  run_script(directory, scan_script, c(
+    "--residuals", residual_path, "--network", network, "--block-size", "11",
+    "--correlation", method, "--max-p-outliers", "0.05", "--fit-cutoff", cutoff
+  ))
+}
+
+run_report <- function(directory, signed_path, unsigned_path, cutoff = 0.80) {
+  run_script(directory, report_script, c(
+    "--signed", signed_path, "--unsigned", unsigned_path, "--fit-cutoff", cutoff
+  ))
+}
+
+assert_success <- function(output) {
+  status <- attr(output, "status")
+  if (!is.null(status) && status != 0L) {
+    stop(paste(output, collapse = "\n"))
+  }
 }
 
 check_scan <- function() {
@@ -33,21 +54,28 @@ check_scan <- function() {
   powers <- seq_len(30L)
   networks <- c("signed", "unsigned")
   statistics <- c("scale_free_r2", "slope", "truncated_r2", "mean_k", "median_k", "max_k")
-  WGCNA::disableWGCNAThreads()
+  source(scan_script, local = TRUE)
+  doParallel::registerDoParallel(cores = 2L)
+  Sys.setenv(ALLOW_WGCNA_THREADS = "2")
+  stopifnot(WGCNA::WGCNAnThreads() == 2L, foreach::getDoParWorkers() == 2L)
+  invisible(capture.output(suppressMessages(suppressWarnings(
+    scan_connectivity(residuals, 11L, "pearson", 0.05, cutoff, "signed")
+  ))))
+  stopifnot(WGCNA::WGCNAnThreads() == 1L, foreach::getDoParWorkers() == 1L)
 
   for (method in c("pearson", "bicor")) {
     run_dir <- file.path(test_dir, method)
     dir.create(run_dir)
-    threads <- if (method == "bicor" && isTRUE(parallel::detectCores() >= 2L)) 2L else 1L
-    output <- run_scan(run_dir, residual_path, method, threads, cutoff)
-    status <- attr(output, "status")
-    if (!is.null(status) && status != 0L) {
-      stop(paste(output, collapse = "\n"))
+    tables <- setNames(file.path(run_dir, paste0(networks, ".tsv")), networks)
+    for (network in networks) {
+      output <- run_scan(run_dir, residual_path, network, method, cutoff)
+      assert_success(output)
+      stopifnot(
+        sum(grepl("pickSoftThreshold: calculating connectivity", output, fixed = TRUE)) == 1L,
+        sum(grepl(paste0("^[[:space:]]*", network, "[[:space:]]+[0-9]+[[:space:]]"), output)) == 30L
+      )
     }
-    stopifnot(
-      sum(grepl("pickSoftThreshold: calculating connectivity", output, fixed = TRUE)) == 2L,
-      sum(grepl("^[[:space:]]*(signed|unsigned)[[:space:]]+[0-9]+[[:space:]]", output)) == 60L
-    )
+    assert_success(run_report(run_dir, tables[["signed"]], tables[["unsigned"]], cutoff))
     files <- c("signed.tsv", "unsigned.tsv", "soft_threshold_scan.tsv",
                "power_recommendations.tsv", "soft_threshold_fit.png", "connectivity.png")
     stopifnot(all(file.info(file.path(run_dir, files))$size > 0))
@@ -97,11 +125,20 @@ check_scan <- function() {
   dir.create(failure_dir)
   unresolved <- run_scan(failure_dir, "gs://test/residuals.rds")
   invalid_cutoff <- run_scan(failure_dir, residual_path, cutoff = 1)
+  invalid_network <- run_scan(failure_dir, residual_path, network = "both")
+  report_unresolved <- run_report(failure_dir, "gs://test/signed.tsv", tables[["unsigned"]])
+  report_swapped <- run_report(failure_dir, tables[["unsigned"]], tables[["signed"]])
   stopifnot(
     attr(unresolved, "status") == 1L,
     any(grepl("Localization error", unresolved, fixed = TRUE)),
     attr(invalid_cutoff, "status") == 1L,
     any(grepl("--fit-cutoff must be", invalid_cutoff, fixed = TRUE)),
+    attr(invalid_network, "status") == 1L,
+    any(grepl("--network must be", invalid_network, fixed = TRUE)),
+    attr(report_unresolved, "status") == 1L,
+    any(grepl("Localization error", report_unresolved, fixed = TRUE)),
+    attr(report_swapped, "status") == 1L,
+    any(grepl("Expected the signed scan table", report_swapped, fixed = TRUE)),
     length(list.files(failure_dir)) == 0L
   )
 }
