@@ -234,7 +234,5 @@ result <- residualize(methylation, design, args$block_size)
 rm(methylation)
 saveRDS(result$values, "residuals.rds", compress = FALSE)
 readr::write_tsv(result$qc, "residualization_qc.tsv")
-block_count <- ceiling(ncol(result$values) / args$block_size)
-writeLines(as.character(block_count), "block_count.txt")
-message("Wrote ", ncol(result$values), " segments across ", block_count, " scan blocks. ",
+message("Wrote residuals for ", ncol(result$values), " segments. ",
         sum(result$qc$n_missing), " missing methylation values remain missing.")

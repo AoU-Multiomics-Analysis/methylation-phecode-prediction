@@ -11,7 +11,7 @@ workflow WgcnaSoftThreshold {
         String correlation = "pearson"
         Float max_p_outliers = 0.05
         Float fit_cutoff = 0.80
-        Int correlation_block_size = 2500
+        Int correlation_block_size = 500
         Int adjustment_memory_gb = 32
         Int adjustment_disk_gb = 100
         Int scan_cpu = 4
@@ -32,8 +32,10 @@ workflow WgcnaSoftThreshold {
     Boolean run_clustering = defined(cluster_network) || defined(cluster_power)
     String selected_network = select_first([cluster_network, ""])
     Int selected_power = select_first([cluster_power, 0])
+    Int preparation_memory_gb = if adjustment_memory_gb > scan_memory_gb then adjustment_memory_gb else scan_memory_gb
+    Int preparation_disk_gb = if adjustment_disk_gb > scan_disk_gb then adjustment_disk_gb else scan_disk_gb
 
-    call AdjustMethylation {
+    call RunSoftThreshold {
         input:
             methylation = methylation,
             covariates = covariates,
@@ -48,39 +50,16 @@ workflow WgcnaSoftThreshold {
             cluster_network = selected_network,
             cluster_power = selected_power,
             docker_image = docker_image,
-            memory_gb = adjustment_memory_gb,
-            disk_gb = adjustment_disk_gb
-    }
-
-    scatter (block_index in range(AdjustMethylation.block_count)) {
-        call ScanConnectivity {
-            input:
-                residuals = AdjustMethylation.residuals,
-                block_index = block_index,
-                block_size = correlation_block_size,
-                correlation = correlation,
-                max_p_outliers = max_p_outliers,
-                docker_image = docker_image,
-                cpu = scan_cpu,
-                memory_gb = scan_memory_gb,
-                disk_gb = scan_disk_gb
-        }
-    }
-
-    call SummarizeScan {
-        input:
-            connectivity_shards = ScanConnectivity.connectivity,
-            fit_cutoff = fit_cutoff,
-            docker_image = docker_image,
-            memory_gb = summary_memory_gb,
-            disk_gb = summary_disk_gb
+            cpu = scan_cpu,
+            memory_gb = if summary_memory_gb > preparation_memory_gb then summary_memory_gb else preparation_memory_gb,
+            disk_gb = if summary_disk_gb > preparation_disk_gb then summary_disk_gb else preparation_disk_gb
     }
 
     if (run_clustering) {
         call ClusterModules {
             input:
-                residuals = AdjustMethylation.residuals,
-                scan_table = SummarizeScan.combined_table,
+                residuals = RunSoftThreshold.residuals,
+                scan_table = RunSoftThreshold.combined_table,
                 network = selected_network,
                 power = selected_power,
                 correlation = correlation,
@@ -96,21 +75,21 @@ workflow WgcnaSoftThreshold {
     }
 
     output {
-        File residuals = AdjustMethylation.residuals
-        File residualization_qc = AdjustMethylation.qc
-        File signed_table = SummarizeScan.signed_table
-        File unsigned_table = SummarizeScan.unsigned_table
-        File combined_table = SummarizeScan.combined_table
-        File power_recommendations = SummarizeScan.power_recommendations
-        File soft_threshold_fit_plot = SummarizeScan.soft_threshold_fit_plot
-        File connectivity_plot = SummarizeScan.connectivity_plot
+        File residuals = RunSoftThreshold.residuals
+        File residualization_qc = RunSoftThreshold.residualization_qc
+        File signed_table = RunSoftThreshold.signed_table
+        File unsigned_table = RunSoftThreshold.unsigned_table
+        File combined_table = RunSoftThreshold.combined_table
+        File power_recommendations = RunSoftThreshold.power_recommendations
+        File soft_threshold_fit_plot = RunSoftThreshold.soft_threshold_fit_plot
+        File connectivity_plot = RunSoftThreshold.connectivity_plot
         File? module_object = ClusterModules.module_object
         File? module_assignments = ClusterModules.module_assignments
         File? module_eigengenes = ClusterModules.module_eigengenes
     }
 }
 
-task AdjustMethylation {
+task RunSoftThreshold {
     input {
         File methylation
         File covariates
@@ -125,6 +104,7 @@ task AdjustMethylation {
         String cluster_network
         Int cluster_power
         String docker_image
+        Int cpu
         Int memory_gb
         Int disk_gb
     }
@@ -170,53 +150,16 @@ task AdjustMethylation {
             --categorical-columns "~{write_lines(categorical_covariates)}" \
             --block-size '~{block_size}'
         echo '[adjust] Saved residual matrix and covariate fit statistics.'
-    >>>
 
-    runtime {
-        docker: docker_image
-        cpu: 2
-        memory: "~{memory_gb} GB"
-        disks: "local-disk ~{disk_gb} HDD"
-    }
-
-    output {
-        File residuals = "residuals.rds"
-        File qc = "residualization_qc.tsv"
-        Int block_count = read_int("block_count.txt")
-    }
-}
-
-task ScanConnectivity {
-    input {
-        File residuals
-        Int block_index
-        Int block_size
-        String correlation
-        Float max_p_outliers
-        String docker_image
-        Int cpu
-        Int memory_gb
-        Int disk_gb
-    }
-
-    command <<<
-        set -euo pipefail
-        residuals='~{sub("~{residuals}", "'", "'\"'\"'")}'
-        if [[ "$residuals" == *://* || ! -f "$residuals" || ! -r "$residuals" ]]; then
-            printf '[scan] Localization error. Cannot read local file %s\n' "$residuals" >&2
-            exit 1
-        fi
-
-        echo '[scan] Calculate signed and unsigned connectivity for block ~{block_index}.'
-        export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+        echo '[scan] Run native WGCNA for signed and unsigned networks.'
         Rscript --vanilla /opt/wgcna/scan_connectivity.R \
-            --residuals "$residuals" \
-            --block-index '~{block_index}' \
+            --residuals residuals.rds \
             --block-size '~{block_size}' \
             --threads '~{cpu}' \
-            --correlation '~{sub(correlation, "'", "'\"'\"'")}' \
-            --max-p-outliers '~{max_p_outliers}'
-        echo '[scan] Saved partial connectivity for block ~{block_index}.'
+            --correlation "$correlation" \
+            --max-p-outliers '~{max_p_outliers}' \
+            --fit-cutoff '~{fit_cutoff}'
+        echo '[scan] Saved signed and unsigned threshold tables and diagnostic plots.'
     >>>
 
     runtime {
@@ -227,50 +170,8 @@ task ScanConnectivity {
     }
 
     output {
-        File connectivity = "connectivity.rds"
-    }
-}
-
-task SummarizeScan {
-    input {
-        Array[File] connectivity_shards
-        Float fit_cutoff
-        String docker_image
-        Int memory_gb
-        Int disk_gb
-    }
-
-    command <<<
-        set -euo pipefail
-        cat > shard_paths.txt <<'WGCNA_LOCALIZED_SHARDS'
-        ~{sep="\n" connectivity_shards}
-        WGCNA_LOCALIZED_SHARDS
-        if (( ~{length(connectivity_shards)} == 0 )); then
-            echo '[summary] The scan did not supply connectivity shards.' >&2
-            exit 1
-        fi
-        while IFS= read -r shard; do
-            if [[ "$shard" == *://* || ! -f "$shard" || ! -r "$shard" ]]; then
-                printf '[summary] Localization error. Cannot read local shard %s\n' "$shard" >&2
-                exit 1
-            fi
-        done < shard_paths.txt
-
-        echo '[summary] Combine connectivity across all segments and fit each network.'
-        Rscript --vanilla /opt/wgcna/summarize_scan.R \
-            --shard-list shard_paths.txt \
-            --fit-cutoff '~{fit_cutoff}'
-        echo '[summary] Saved tables and plots.'
-    >>>
-
-    runtime {
-        docker: docker_image
-        cpu: 2
-        memory: "~{memory_gb} GB"
-        disks: "local-disk ~{disk_gb} HDD"
-    }
-
-    output {
+        File residuals = "residuals.rds"
+        File residualization_qc = "residualization_qc.tsv"
         File signed_table = "signed.tsv"
         File unsigned_table = "unsigned.tsv"
         File combined_table = "soft_threshold_scan.tsv"

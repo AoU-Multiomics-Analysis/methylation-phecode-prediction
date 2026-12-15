@@ -36,25 +36,14 @@ def render(task_name, directory, inputs, localized):
     return task.command.eval(values, LocalFiles("1.0", str(directory))).value
 
 
-def adjustment_inputs(methylation, covariates):
+def scan_inputs(methylation, covariates):
     return {
         "methylation": methylation, "covariates": covariates, "donor_id_column": "sample_id",
         "covariate_columns": ["age", "batch"], "categorical_covariates": ["batch"],
         "block_size": 17, "correlation": "pearson", "max_p_outliers": 0.05, "fit_cutoff": 0.8,
-        "run_clustering": True, "cluster_network": "signed", "cluster_power": 14,
-        "docker_image": "test", "memory_gb": 4, "disk_gb": 10,
+        "run_clustering": False, "cluster_network": "", "cluster_power": 0,
+        "docker_image": "test", "cpu": 1, "memory_gb": 4, "disk_gb": 10,
     }
-
-
-def scan_inputs(residuals, block_index):
-    return {
-        "residuals": residuals, "block_index": block_index, "block_size": 17, "correlation": "pearson",
-        "max_p_outliers": 0.05, "docker_image": "test", "cpu": 1, "memory_gb": 4, "disk_gb": 10,
-    }
-
-
-def summary_inputs(shards):
-    return {"connectivity_shards": shards, "fit_cutoff": 0.8, "docker_image": "test", "memory_gb": 4, "disk_gb": 10}
 
 
 def cluster_inputs(residuals, summary):
@@ -82,15 +71,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(DOCUMENT.wdl_version, "1.0")
         for node, names in (
             (workflow, ("methylation", "covariates")),
-            (TASKS["AdjustMethylation"], ("methylation", "covariates")),
-            (TASKS["ScanConnectivity"], ("residuals",)),
+            (TASKS["RunSoftThreshold"], ("methylation", "covariates")),
             (TASKS["ClusterModules"], ("residuals", "scan_table")),
         ):
             for name in names:
                 self.assertIsInstance(node.available_inputs[name].type, WDL.Type.File)
-        summary_type = TASKS["SummarizeScan"].available_inputs["connectivity_shards"].type
-        self.assertIsInstance(summary_type, WDL.Type.Array)
-        self.assertIsInstance(summary_type.item_type, WDL.Type.File)
+        self.assertEqual(
+            [node.name for node in workflow.body if isinstance(node, WDL.Tree.Call)],
+            ["RunSoftThreshold"],
+        )
+        self.assertEqual(
+            [call.name for node in workflow.body if isinstance(node, WDL.Tree.Conditional)
+             for call in node.body if isinstance(call, WDL.Tree.Call)],
+            ["ClusterModules"],
+        )
+        self.assertEqual({output.name for output in workflow.outputs}, {
+            "residuals", "residualization_qc", "signed_table", "unsigned_table", "combined_table",
+            "power_recommendations", "soft_threshold_fit_plot", "connectivity_plot",
+            "module_object", "module_assignments", "module_eigengenes",
+        })
         for output in workflow.outputs:
             self.assertIsInstance(output.type, WDL.Type.File)
             self.assertEqual(output.type.optional, output.name.startswith("module_"))
@@ -103,6 +102,7 @@ class WorkflowTests(unittest.TestCase):
         pending = [workflow, modules.workflow]
         while pending:
             node = pending.pop()
+            self.assertNotIsInstance(node, WDL.Tree.Scatter)
             if isinstance(node, WDL.Expr.Apply):
                 self.assertFalse(node.function_name.startswith("write_"), node.pos)
             pending.extend(node.children)
@@ -114,7 +114,10 @@ class WorkflowTests(unittest.TestCase):
         rscript.write_text(
             "#!/usr/bin/env python3\n"
             "import json, pathlib, sys\n"
-            "pathlib.Path('r_args.json').write_text(json.dumps(sys.argv[1:]))\n",
+            "with pathlib.Path('r_args.jsonl').open('a', encoding='utf-8') as log:\n"
+            "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "if '/opt/wgcna/prepare_residuals.R' in sys.argv:\n"
+            "    pathlib.Path('residuals.rds').touch()\n",
             encoding="utf-8",
         )
         rscript.chmod(0o755)
@@ -123,10 +126,8 @@ class WorkflowTests(unittest.TestCase):
     def test_localized_files_reach_all_tasks_and_unresolved_uris_stop_each_task(self):
         fake_bin = self.stub()
         cases = {
-            "AdjustMethylation": (adjustment_inputs("gs://input/beta", "gs://input/covs"),
-                                  {"--methylation": "gs://input/beta", "--covariates": "gs://input/covs"}),
-            "ScanConnectivity": (scan_inputs("gs://adjusted/residuals", 3), {"--residuals": "gs://adjusted/residuals"}),
-            "SummarizeScan": (summary_inputs(["gs://scan/0/rds", "gs://scan/1/rds"]), {}),
+            "RunSoftThreshold": (scan_inputs("gs://input/beta", "gs://input/covs"),
+                                 {"--methylation": "gs://input/beta", "--covariates": "gs://input/covs"}),
             "ClusterModules": (cluster_inputs("gs://adjusted/residuals", "gs://summary/tsv"),
                                {"--residuals": "gs://adjusted/residuals"}),
         }
@@ -136,11 +137,9 @@ class WorkflowTests(unittest.TestCase):
                 run_dir = self.directory / task_name
                 run_dir.mkdir()
                 inputs = inputs.copy()
-                if task_name == "AdjustMethylation":
+                if task_name == "RunSoftThreshold":
                     inputs["donor_id_column"] = "donor's $(touch SHELL_RAN)"
                 uris = list(file_flags.values())
-                if task_name == "SummarizeScan":
-                    uris = inputs["connectivity_shards"]
                 if task_name == "ClusterModules":
                     uris.append(inputs["scan_table"])
                 localized = {}
@@ -151,7 +150,7 @@ class WorkflowTests(unittest.TestCase):
                     path.touch()
                     localized[uri] = path
 
-                args_path = run_dir / "r_args.json"
+                args_path = run_dir / "r_args.jsonl"
                 for uri in uris:
                     with self.subTest(uri=uri):
                         incomplete = {key: value for key, value in localized.items() if key != uri}
@@ -162,30 +161,44 @@ class WorkflowTests(unittest.TestCase):
 
                 result = self.run_shell(render(task_name, run_dir, inputs, localized), run_dir, env)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                args = json.loads(args_path.read_text(encoding="utf-8"))
+                calls = [json.loads(line) for line in args_path.read_text(encoding="utf-8").splitlines()]
+                args = calls[0]
                 for flag, uri in file_flags.items():
                     self.assertEqual(args[args.index(flag) + 1], str(localized[uri]))
-                if task_name == "AdjustMethylation":
+                if task_name == "RunSoftThreshold":
+                    self.assertEqual(len(calls), 2)
+                    self.assertIn("/opt/wgcna/prepare_residuals.R", args)
+                    scan = calls[1]
+                    self.assertIn("/opt/wgcna/scan_connectivity.R", scan)
+                    self.assertEqual(scan[scan.index("--residuals") + 1], "residuals.rds")
+                    for flag, expected in (
+                        ("--block-size", "17"), ("--threads", "1"), ("--correlation", "pearson"),
+                    ):
+                        self.assertEqual(scan[scan.index(flag) + 1], expected)
+                    for flag, expected in (("--max-p-outliers", 0.05), ("--fit-cutoff", 0.8)):
+                        self.assertEqual(float(scan[scan.index(flag) + 1]), expected)
                     self.assertEqual(args[args.index("--donor-id-column") + 1], inputs["donor_id_column"])
                     column_file = Path(args[args.index("--covariate-columns") + 1])
                     self.assertEqual(column_file.read_text().splitlines(), ["age", "batch"])
-                if task_name == "SummarizeScan":
-                    paths = (run_dir / "shard_paths.txt").read_text().splitlines()
-                    self.assertEqual(paths, [str(localized[uri]) for uri in uris])
+                    categorical_file = Path(args[args.index("--categorical-columns") + 1])
+                    self.assertEqual(categorical_file.read_text().splitlines(), ["batch"])
+                else:
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("/opt/wgcna/cluster_modules.R", args)
                 self.assertFalse((run_dir / "SHELL_RAN").exists())
 
     def test_partial_clustering_setting_fails_before_adjustment(self):
         data = self.directory / "data.tsv"
         data.touch()
-        inputs = adjustment_inputs("gs://input/beta", "gs://input/covs")
-        inputs["cluster_power"] = 0
+        inputs = scan_inputs("gs://input/beta", "gs://input/covs")
+        inputs.update(run_clustering=True, cluster_network="signed")
         localized = {inputs["methylation"]: data, inputs["covariates"]: data}
         fake_bin = self.stub()
         env = dict(os.environ, PATH=f"{fake_bin}:{os.environ['PATH']}")
-        result = self.run_shell(render("AdjustMethylation", self.directory, inputs, localized), self.directory, env)
+        result = self.run_shell(render("RunSoftThreshold", self.directory, inputs, localized), self.directory, env)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Set both cluster_network", result.stderr)
-        self.assertFalse((self.directory / "r_args.json").exists())
+        self.assertFalse((self.directory / "r_args.jsonl").exists())
 
     def test_generated_terra_inputs_match_workflow(self):
         prefix = "gs://workspace-bucket/wgcna-smoke"
@@ -228,33 +241,28 @@ class WorkflowTests(unittest.TestCase):
         methylation = self.directory / BED_NAME
         covariates = self.directory / COVARIATES_NAME
 
-        adjusted = self.directory / "adjust"
-        self.run_real_task("AdjustMethylation", adjusted, adjustment_inputs("gs://input/beta", "gs://input/covs"),
-                           {"gs://input/beta": methylation, "gs://input/covs": covariates})
-        self.assertEqual(len(read_tsv(adjusted / "residualization_qc.tsv")), len(segments))
-        self.assertEqual(int((adjusted / "block_count.txt").read_text()), 3)
-        shards = {}
-        for index in range(3):
-            scan = self.directory / f"scan_{index}"
-            self.run_real_task("ScanConnectivity", scan, scan_inputs("gs://adjusted/residuals", index),
-                               {"gs://adjusted/residuals": adjusted / "residuals.rds"})
-            shards[f"gs://scan/{index}/connectivity.rds"] = scan / "connectivity.rds"
-        summary = self.directory / "summary"
-        result = self.run_real_task("SummarizeScan", summary, summary_inputs(list(shards)), shards)
-        self.assertIn("signed", result.stdout.lower())
-        self.assertIn("unsigned", result.stdout.lower())
+        scan = self.directory / "scan"
+        result = self.run_real_task("RunSoftThreshold", scan, scan_inputs("gs://input/beta", "gs://input/covs"),
+                                    {"gs://input/beta": methylation, "gs://input/covs": covariates})
+        self.assertEqual(len(read_tsv(scan / "residualization_qc.tsv")), len(segments))
+        self.assertGreater((scan / "residuals.rds").stat().st_size, 0)
         for network in ("signed", "unsigned"):
-            rows = read_tsv(summary / f"{network}.tsv")
+            self.assertRegex(result.stdout.lower(), rf"\b{network}\b")
+            rows = read_tsv(scan / f"{network}.tsv")
+            self.assertEqual({row["network"] for row in rows}, {network})
             self.assertEqual([int(row["power"]) for row in rows], list(range(1, 31)))
             self.assertGreater(float(rows[0]["mean_k"]), float(rows[-1]["mean_k"]))
             self.assertTrue(math.isfinite(float(rows[0]["median_k_per_neighbor"])))
-        self.assertEqual(len(read_tsv(summary / "soft_threshold_scan.tsv")), 60)
+        self.assertEqual(len(read_tsv(scan / "soft_threshold_scan.tsv")), 60)
+        recommendations = read_tsv(scan / "power_recommendations.tsv")
+        self.assertCountEqual([row["network"] for row in recommendations], ["signed", "unsigned"])
+        self.assertTrue(all(float(row["fit_cutoff"]) == 0.8 for row in recommendations))
         for name in ("soft_threshold_fit.png", "connectivity.png"):
-            self.assertGreater((summary / name).stat().st_size, 1000)
+            self.assertGreater((scan / name).stat().st_size, 1000)
 
         cluster = self.directory / "cluster"
         self.run_real_task("ClusterModules", cluster, cluster_inputs("gs://adjusted/residuals", "gs://summary/tsv"),
-                           {"gs://adjusted/residuals": adjusted / "residuals.rds", "gs://summary/tsv": summary / "soft_threshold_scan.tsv"})
+                           {"gs://adjusted/residuals": scan / "residuals.rds", "gs://summary/tsv": scan / "soft_threshold_scan.tsv"})
         self.assertGreater((cluster / "wgcna_modules.rds").stat().st_size, 0)
         self.assertEqual([row["segment_id"] for row in read_tsv(cluster / "module_assignments.tsv")], segments)
         self.assertEqual([row["donor_id"] for row in read_tsv(cluster / "module_eigengenes.tsv")], donors)
