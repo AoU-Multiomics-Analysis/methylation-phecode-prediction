@@ -42,7 +42,7 @@ def write_fixture(directory):
 
 
 def write_inputs(directory, gcs_prefix, image):
-    """Configure one native WGCNA scan task and one optional clustering task."""
+    """Configure the serial WGCNA scans and an optional clustering task."""
     prefix = gcs_prefix.rstrip("/")
     inputs = {
         "methylation": f"{prefix}/{BED_NAME}",
