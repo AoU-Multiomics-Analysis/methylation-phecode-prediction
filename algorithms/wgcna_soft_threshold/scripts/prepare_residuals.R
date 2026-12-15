@@ -97,11 +97,15 @@ build_design <- function(path, donors, id_column, covariate_columns, categorical
   donor_ids <- covariates[[id_column]]
   check_ids(donor_ids, nrow(covariates), "Covariate table donor IDs")
   donor_rows <- match(donors, donor_ids)
-  if (anyNA(donor_rows)) {
-    stop(sum(is.na(donor_rows)), " methylation donors have no row in the covariate table.",
-         call. = FALSE)
+  methylation_rows <- which(!is.na(donor_rows))
+  n_retained <- length(methylation_rows)
+  n_original <- length(donors)
+  message(sprintf("Retained %d of %d methylation donors and dropped %d without a covariate row.",
+                  n_retained, n_original, n_original - n_retained))
+  if (n_retained < 3L) {
+    stop("At least three methylation donors must match the covariate table.", call. = FALSE)
   }
-  selected <- as_tibble(covariates[donor_rows, ..covariate_columns])
+  selected <- as_tibble(covariates[donor_rows[methylation_rows], ..covariate_columns])
   selected <- selected |>
     mutate(across(everything(), function(values) {
       name <- cur_column()
@@ -129,7 +133,7 @@ build_design <- function(path, donors, id_column, covariate_columns, categorical
     stop("The covariate model leaves no residual degrees of freedom.", call. = FALSE)
   }
   message(nrow(design), " donors and ", ncol(design) - 1L, " covariate model terms.")
-  design
+  list(matrix = design, methylation_rows = methylation_rows)
 }
 
 residualize <- function(values, design, block_size) {
@@ -227,10 +231,13 @@ if (!all(categorical_columns %in% covariate_columns)) {
 }
 
 methylation <- read_methylation(args$methylation)
-design <- build_design(args$covariates, rownames(methylation), args$donor_id_column,
-                       covariate_columns, categorical_columns)
+adjustment <- build_design(args$covariates, rownames(methylation), args$donor_id_column,
+                           covariate_columns, categorical_columns)
+if (length(adjustment$methylation_rows) < nrow(methylation)) {
+  methylation <- methylation[adjustment$methylation_rows, , drop = FALSE]
+}
 message("Fitting ", ncol(methylation), " segments with an intercept and the requested covariates.")
-result <- residualize(methylation, design, args$block_size)
+result <- residualize(methylation, adjustment$matrix, args$block_size)
 rm(methylation)
 saveRDS(result$values, "residuals.rds", compress = FALSE)
 readr::write_tsv(result$qc, "residualization_qc.tsv")
