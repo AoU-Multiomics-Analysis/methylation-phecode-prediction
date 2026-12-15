@@ -19,6 +19,6 @@ RUN micromamba install --yes --name base --strict-channel-priority \
 ENV PATH="/opt/conda/bin:${PATH}"
 
 USER root
-COPY --chmod=0644 scripts/prepare_residuals.R scripts/scan_connectivity.R scripts/summarize_scan.R scripts/cluster_modules.R /opt/wgcna/
+COPY --chmod=0644 scripts/prepare_residuals.R scripts/scan_connectivity.R scripts/cluster_modules.R /opt/wgcna/
 RUN chmod 0755 /opt/wgcna
 USER $MAMBA_USER

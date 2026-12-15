@@ -42,6 +42,7 @@ def write_fixture(directory):
 
 
 def write_inputs(directory, gcs_prefix, image):
+    """Configure one native WGCNA scan task and one optional clustering task."""
     prefix = gcs_prefix.rstrip("/")
     inputs = {
         "methylation": f"{prefix}/{BED_NAME}",
@@ -49,7 +50,7 @@ def write_inputs(directory, gcs_prefix, image):
         "covariate_columns": ["age", "batch"],
         "categorical_covariates": ["batch"],
         "docker_image": image,
-        "correlation_block_size": 17,
+        "correlation_block_size": 17,  # Exercise three internal WGCNA blocks per scan.
         "adjustment_memory_gb": 4,
         "adjustment_disk_gb": 10,
         "scan_cpu": 1,

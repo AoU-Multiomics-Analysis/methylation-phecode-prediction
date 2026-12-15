@@ -1,6 +1,6 @@
 # Methylation WGCNA soft-threshold scan
 
-[WgcnaSoftThreshold.wdl](WgcnaSoftThreshold.wdl) targets WDL 1.0 on Terra managed Cromwell. It adjusts methylation for covariates and calculates fit and connectivity for signed and unsigned networks at every integer power from 1 through 30. The workflow uses all segments and donors in the methylation input.
+[WgcnaSoftThreshold.wdl](WgcnaSoftThreshold.wdl) targets WDL 1.0 on Terra managed Cromwell. One scan task adjusts methylation for covariates and calls WGCNA `pickSoftThreshold()` for signed and unsigned networks at every integer power from 1 through 30. The workflow uses all segments and donors in the methylation input.
 
 ## Inputs
 
@@ -15,7 +15,7 @@
 | `docker_image` | Published image reference accessible to the Terra workspace. The [Dockerfile](Dockerfile) defines the image. |
 | `cluster_network` and `cluster_power` | Supply both to run one module analysis after the scan. Choose `signed` or `unsigned` and an integer from 1 through 30. Omit both for a scan run. |
 
-The default correlation block size is 2,500 segments. Terra task CPU, memory, and disk inputs are configurable. Block size controls temporary correlation matrix size and the number of scan jobs. Changing block size preserves the segment pairs in the calculation.
+The default `correlation_block_size` is 500 segments. It controls the width of the temporary correlation blocks inside WGCNA. Changing it preserves the segment pairs used in each scan. `scan_cpu` sets the scan task CPU count. The task uses the largest of the existing adjustment, scan, and summary requests for memory and for disk.
 
 To choose a power after you see the scan, run the scan first. Then run [WgcnaModules.wdl](WgcnaModules.wdl) with the scan's `residuals` and `combined_table` outputs, your selected `network` and `power`, and the same correlation settings. Keep both WDL files together so the module workflow can import the clustering task. This second workflow runs only the module job.
 
@@ -36,7 +36,7 @@ Replace the file, image, and covariate values with those for the cohort. Set `cl
 
 ## Publish the image and run the Terra smoke test
 
-The [GitHub Actions workflow](../../.github/workflows/wgcna-soft-threshold-smoke.yml) builds a Linux AMD64 image and runs the parity and synthetic pipeline checks in that image. Changes to packaged scripts trigger the build. Use manual dispatch for image definition changes after the workflow is on the default branch. Successful builds on the default branch or `codex/wgcna-soft-threshold` publish the tested image to `ghcr.io/aou-multiomics-analysis/wgcna-soft-threshold`. Use the image reference with its `sha256` digest from the Actions run summary. Terra needs pull access to the package. [GitHub Container Registry permissions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+The [GitHub Actions workflow](../../.github/workflows/wgcna-soft-threshold-smoke.yml) builds a Linux AMD64 image and runs the parity and synthetic pipeline checks in that image. Changes to packaged scripts trigger the build. Use manual dispatch for image definition changes after the workflow is on the default branch. Successful builds on the default branch or `codex/wgcna-native-threshold` publish the tested image to `ghcr.io/aou-multiomics-analysis/wgcna-soft-threshold`. Use the image reference with its `sha256` digest from the Actions run summary. Terra needs pull access to the package. [GitHub Container Registry permissions](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Generate the synthetic files and Terra input JSON with the published digest and the target workspace bucket prefix.
 
@@ -46,22 +46,21 @@ python3 algorithms/wgcna_soft_threshold/tests/terra/make_smoke_inputs.py /tmp/wg
   --image ghcr.io/OWNER/wgcna-soft-threshold@sha256:IMAGE_DIGEST
 ```
 
-Copy `methylation.bed` and `covariates.tsv` to that bucket prefix. Register `WgcnaSoftThreshold.wdl` in the test workspace and load `wgcna-smoke.inputs.json` for one submission. The test uses 36 synthetic donors and 51 segments, with age and batch covariates and one missing methylation value. It exercises three scan shards, the summary task, and one signed power-14 module job.
+Copy `methylation.bed` and `covariates.tsv` to that bucket prefix. Register `WgcnaSoftThreshold.wdl` in the test workspace and load `wgcna-smoke.inputs.json` for one submission. The test uses 36 synthetic donors and 51 segments, with age and batch covariates and one missing methylation value. It exercises both native scans within one task and a separate signed power-14 module job.
 
 Check that the workflow succeeds, both scan tables contain 30 rows, and the module RDS, segment assignments, and donor eigengenes are present. The combined scan table contains 60 rows. The assignment and eigengene tables contain 51 and 36 rows, respectively.
 
-## Task order
+## Scan and module outputs
 
 1. **Adjust methylation.** Fit an ordinary least squares model with an intercept for each segment. Fit on the donors with an observed measurement and keep missing measurements as missing. A shared decomposition handles segments with complete measurements. The task stops for covariates missing on a required donor, a rank-deficient model, or an unfit segment. It writes `residuals.rds` and the segment-level `residualization_qc.tsv`.
-2. **Scan connectivity.** Each worker reads the same residual RDS. It computes its assigned correlation tiles with pairwise complete observations and uses each tile for both network types and all 30 powers. Workers cover the upper triangle of tiles and include cross-tile pairs. They exclude self-edges and give undefined pairwise correlations zero edge weight, as in WGCNA. Workers save partial weighted degrees and discard each correlation tile after use.
-3. **Summarize the scan.** Sum the partial degrees for each segment before fitting WGCNA's scale-free model. The task prints both 30-row tables and writes `signed.tsv`, `unsigned.tsv`, `soft_threshold_scan.tsv`, and `power_recommendations.tsv`. The tables include scale-free fit, slope, truncated fit, mean, median and maximum weighted connectivity, and median connectivity divided by the number of possible neighbors. The recommendation table reports the first power with fit above `fit_cutoff` and the first that also has a negative slope. The workflow saves fit and connectivity PNGs.
-4. **Build modules for the selected setting.** When both clustering inputs are present, one `blockwiseModules()` call uses the residual RDS. WGCNA pre-clusters the segments into blocks when the panel exceeds `cluster_max_block_size` (default 3,000). The module job saves `wgcna_modules.rds`, `module_assignments.tsv`, and `module_eigengenes.tsv`. The RDS contains the native WGCNA result under `$modules`, including `$modules$blocks`, and the configuration under `$config`. A later task can localize this RDS and use the saved module assignments and eigengenes.
+2. **Run and report the scans.** In the same Terra task, run `pickSoftThreshold()` twice on the residual matrix with pairwise complete observations. The signed and unsigned calls each compute their own correlations and use WGCNA's internal blocks. Print both 30-row tables and write `signed.tsv`, `unsigned.tsv`, `soft_threshold_scan.tsv`, and `power_recommendations.tsv`. The tables include scale-free fit, slope, truncated fit, mean, median and maximum weighted connectivity, and median connectivity divided by the number of possible neighbors. The recommendation table reports the first power with fit above `fit_cutoff` and the first that also has a negative slope. The task saves `soft_threshold_fit.png` and `connectivity.png`.
+3. **Build modules for the selected setting.** When both clustering inputs are present, a separate task calls `blockwiseModules()` once on the residual RDS. WGCNA pre-clusters the segments into blocks when the panel exceeds `cluster_max_block_size` (default 3,000). The module job saves `wgcna_modules.rds`, `module_assignments.tsv`, and `module_eigengenes.tsv`. The RDS contains the native WGCNA result under `$modules`, including `$modules$blocks`, and the configuration under `$config`. A later task can localize this RDS and use the saved module assignments and eigengenes.
 
 Use the same donors, covariates, methylation scale, and correlation settings to compare the 50k and 90k panels. Run the same workflow on the original 50k panel for a baseline.
 
 ## Validation
 
-The WDL has a static check for workflow-scope file creation and simulated cloud-to-local input checks for all four tasks. A synthetic pipeline test exercises covariate adjustment, the scan, tabular and plot output, and one module job. A separate numerical test compares the scan with WGCNA `pickSoftThreshold()` across all powers for Pearson and bicor.
+The WDL has a static check for workflow-scope file creation and simulated cloud-to-local input checks for both tasks. A synthetic pipeline test exercises the single scan task and one module job. A separate numerical test compares the exported tables with direct calls to WGCNA `pickSoftThreshold()` across all powers for Pearson and bicor.
 
 ```bash
 miniwdl check --strict algorithms/wgcna_soft_threshold/WgcnaSoftThreshold.wdl

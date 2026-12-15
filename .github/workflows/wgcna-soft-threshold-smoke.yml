@@ -6,13 +6,11 @@ on:
     paths:
       - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
       - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
-      - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
       - algorithms/wgcna_soft_threshold/scripts/cluster_modules.R
   push:
     paths:
       - algorithms/wgcna_soft_threshold/scripts/prepare_residuals.R
       - algorithms/wgcna_soft_threshold/scripts/scan_connectivity.R
-      - algorithms/wgcna_soft_threshold/scripts/summarize_scan.R
       - algorithms/wgcna_soft_threshold/scripts/cluster_modules.R
 
 permissions:
@@ -56,13 +54,13 @@ jobs:
         if: >-
           github.event_name != 'pull_request' && github.ref_type == 'branch' &&
           (github.ref_name == github.event.repository.default_branch ||
-           github.ref_name == 'codex/wgcna-soft-threshold')
+           github.ref_name == 'codex/wgcna-native-threshold')
         run: docker save wgcna-soft-threshold:smoke | gzip -1 > "$RUNNER_TEMP/wgcna-image.tar.gz"
       - uses: actions/upload-artifact@v4
         if: >-
           github.event_name != 'pull_request' && github.ref_type == 'branch' &&
           (github.ref_name == github.event.repository.default_branch ||
-           github.ref_name == 'codex/wgcna-soft-threshold')
+           github.ref_name == 'codex/wgcna-native-threshold')
         with:
           name: wgcna-image
           path: ${{ runner.temp }}/wgcna-image.tar.gz
@@ -74,7 +72,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' && github.ref_type == 'branch' &&
       (github.ref_name == github.event.repository.default_branch ||
-       github.ref_name == 'codex/wgcna-soft-threshold')
+       github.ref_name == 'codex/wgcna-native-threshold')
     needs: smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
