@@ -60,6 +60,14 @@ def read_tsv(path):
         return list(csv.DictReader(handle, delimiter="\t"))
 
 
+def retain_covariates(path, donors):
+    rows = read_tsv(path)
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]), delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(row for row in rows if row["sample_id"] in donors)
+
+
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="wgcna-test-")
@@ -219,7 +227,7 @@ class WorkflowTests(unittest.TestCase):
         return subprocess.run(["bash", "-c", command], cwd=directory, env=env,
                               text=True, capture_output=True, timeout=180)
 
-    def run_real_task(self, task_name, directory, inputs, localized):
+    def run_real_task(self, task_name, directory, inputs, localized, expected_status=0):
         directory.mkdir()
         command = render(task_name, directory, inputs, localized)
         if CONTAINER:
@@ -232,7 +240,7 @@ class WorkflowTests(unittest.TestCase):
         else:
             command = re.sub(r"/opt/wgcna/([a-z_]+\.R)", lambda match: shlex.quote(str(ROOT / "scripts" / match[1])), command)
             result = self.run_shell(command, directory)
-        self.assertEqual(result.returncode, 0, f"{task_name}\n{result.stdout}\n{result.stderr}")
+        self.assertEqual(result.returncode, expected_status, f"{task_name}\n{result.stdout}\n{result.stderr}")
         return result
 
     @unittest.skipUnless(RUN_R, "Set WGCNA_TEST_LOCAL_R=1 or WGCNA_TEST_IMAGE to run the R smoke test.")
@@ -240,12 +248,22 @@ class WorkflowTests(unittest.TestCase):
         donors, segments = write_fixture(self.directory)
         methylation = self.directory / BED_NAME
         covariates = self.directory / COVARIATES_NAME
+        retained_donors = donors[:12] + donors[13:]
+        retain_covariates(covariates, retained_donors)
 
         scan = self.directory / "scan"
         result = self.run_real_task("RunSoftThreshold", scan, scan_inputs("gs://input/beta", "gs://input/covs"),
                                     {"gs://input/beta": methylation, "gs://input/covs": covariates})
         self.assertEqual(len(read_tsv(scan / "residualization_qc.tsv")), len(segments))
         self.assertGreater((scan / "residuals.rds").stat().st_size, 0)
+        self.assertIn("Retained 35 of 36 methylation donors and dropped 1 without a covariate row.", result.stderr)
+        retention_qc = read_tsv(scan / "residualization_qc.tsv")
+        self.assertEqual([row["phenotype_id"] for row in retention_qc], segments)
+        for row in retention_qc:
+            segment = row["phenotype_id"]
+            missing = int(segment == segments[4])
+            self.assertEqual(int(row["n_missing"]), missing, segment)
+            self.assertEqual(int(row["n_observed"]), len(retained_donors) - missing, segment)
         for network in ("signed", "unsigned"):
             self.assertRegex(result.stdout.lower(), rf"\b{network}\b")
             rows = read_tsv(scan / f"{network}.tsv")
@@ -265,7 +283,21 @@ class WorkflowTests(unittest.TestCase):
                            {"gs://adjusted/residuals": scan / "residuals.rds", "gs://summary/tsv": scan / "soft_threshold_scan.tsv"})
         self.assertGreater((cluster / "wgcna_modules.rds").stat().st_size, 0)
         self.assertEqual([row["segment_id"] for row in read_tsv(cluster / "module_assignments.tsv")], segments)
-        self.assertEqual([row["donor_id"] for row in read_tsv(cluster / "module_eigengenes.tsv")], donors)
+        self.assertEqual([row["donor_id"] for row in read_tsv(cluster / "module_eigengenes.tsv")], retained_donors)
+
+    @unittest.skipUnless(RUN_R, "Set WGCNA_TEST_LOCAL_R=1 or WGCNA_TEST_IMAGE to run the R smoke test.")
+    def test_scan_fails_when_fewer_than_three_donors_match(self):
+        donors, _ = write_fixture(self.directory)
+        covariates = self.directory / COVARIATES_NAME
+        retain_covariates(covariates, donors[:2])
+        scan = self.directory / "scan"
+        result = self.run_real_task(
+            "RunSoftThreshold", scan, scan_inputs("gs://input/beta", "gs://input/covs"),
+            {"gs://input/beta": self.directory / BED_NAME, "gs://input/covs": covariates},
+            expected_status=1,
+        )
+        self.assertIn("At least three methylation donors must match the covariate table.", result.stderr)
+        self.assertFalse((scan / "residuals.rds").exists())
 
 
 if __name__ == "__main__":

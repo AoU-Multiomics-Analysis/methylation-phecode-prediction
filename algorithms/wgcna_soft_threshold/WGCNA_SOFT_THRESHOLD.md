@@ -1,13 +1,13 @@
 # Methylation WGCNA soft-threshold scan
 
-[WgcnaSoftThreshold.wdl](WgcnaSoftThreshold.wdl) targets WDL 1.0 on Terra managed Cromwell. One scan task adjusts methylation for covariates and calls WGCNA `pickSoftThreshold()` for signed and unsigned networks at every integer power from 1 through 30. The workflow uses all segments and donors in the methylation input.
+[WgcnaSoftThreshold.wdl](WgcnaSoftThreshold.wdl) targets WDL 1.0 on Terra managed Cromwell. One scan task adjusts methylation for covariates and calls WGCNA `pickSoftThreshold()` for signed and unsigned networks at every integer power from 1 through 30. The workflow uses all segments and retains the methylation donors with a matching ID in the covariate table.
 
 ## Inputs
 
 | Input | Format or value |
 |---|---|
 | `methylation` | MethBat-style TSV, BED, or gzip/BGZF file. The first four columns are `#chr`, `start`, `end`, and `phenotype_id`. The remaining columns contain methylation values and have donor IDs as headers. A named numeric RDS matrix with donors as rows and segments as columns also works. Provide methylation on the scale you want to analyze, before this covariate adjustment. |
-| `covariates` | Headered TSV with one row per donor. The workflow matches rows to the methylation donor IDs. |
+| `covariates` | Headered TSV with one row per donor. The workflow matches rows by donor ID and logs how many methylation donors it retains and drops. Each retained donor needs values for all selected covariates. |
 | `donor_id_column` | Covariate table ID column. The default is `sample_id`. |
 | `covariate_columns` | At least one column to include in the adjustment model. Select columns for the biological question. |
 | `categorical_covariates` | Selected columns to treat as categorical, including any categories encoded as numbers. The workflow also treats columns with text values as categorical. |
