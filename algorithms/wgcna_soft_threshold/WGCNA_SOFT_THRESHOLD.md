@@ -9,8 +9,8 @@
 | `methylation` | MethBat-style TSV, BED, or gzip/BGZF file. The first four columns are `#chr`, `start`, `end`, and `phenotype_id`. The remaining columns contain methylation values and have donor IDs as headers. A named numeric RDS matrix with donors as rows and segments as columns also works. Provide methylation on the scale you want to analyze, before this covariate adjustment. |
 | `covariates` | Headered TSV with one row per donor. The workflow matches rows to the methylation donor IDs. |
 | `donor_id_column` | Covariate table ID column. The default is `sample_id`. |
-| `covariate_columns` | At least one column to include in the adjustment model. Select columns for the biological question. |
-| `categorical_covariates` | Selected columns to treat as categorical, including any categories encoded as numbers. The workflow also treats columns with text values as categorical. |
+| `covariate_columns` | Optional list of columns to include. The default uses every column except `donor_id_column`. Supply an explicit list to use a subset. |
+| `categorical_covariates` | Included columns to treat as categorical, including categories encoded as numbers. The workflow also treats columns with text values as categorical. |
 | `correlation` | `pearson` by default. Set `bicor` to use WGCNA biweight midcorrelation. `max_p_outliers` defaults to `0.05` for `bicor`. Match the correlation settings across comparisons. |
 | `docker_image` | Published image reference accessible to the Terra workspace. The [Dockerfile](Dockerfile) defines the image. |
 | `cluster_network` and `cluster_power` | Supply both to run one module analysis after the scan. Choose `signed` or `unsigned` and an integer from 1 through 30. Omit both for a scan run. |
@@ -21,15 +21,12 @@ To choose a power after you see the scan, run the scan first. Then run [WgcnaMod
 
 ## Terra input example
 
-Replace the file, image, and covariate values with those for the cohort. Set `cluster_network` and `cluster_power` in the Terra workflow inputs when you have selected a network and power.
+Replace the file and image values with those for the cohort. This example uses every covariate column except `sample_id`. Set `donor_id_column` if your table uses a different ID column. Set `cluster_network` and `cluster_power` when you have selected a network and power for module clustering.
 
 ```json
 {
   "WgcnaSoftThreshold.methylation": "gs://workspace-bucket/methylation_90k.bed.bgz",
   "WgcnaSoftThreshold.covariates": "gs://workspace-bucket/donor_covariates.tsv",
-  "WgcnaSoftThreshold.donor_id_column": "sample_id",
-  "WgcnaSoftThreshold.covariate_columns": ["sequencing_batch"],
-  "WgcnaSoftThreshold.categorical_covariates": ["sequencing_batch"],
   "WgcnaSoftThreshold.docker_image": "REGISTRY/PROJECT/wgcna-soft-threshold:TAG"
 }
 ```
@@ -52,7 +49,7 @@ Check that the workflow succeeds, both scan tables contain 30 rows, and the modu
 
 ## Scan and module outputs
 
-1. **Adjust methylation.** Fit an ordinary least squares model with an intercept for each segment. Fit on the donors with an observed measurement and keep missing measurements as missing. A shared decomposition handles segments with complete measurements. The task stops for covariates missing on a required donor, a rank-deficient model, or an unfit segment. It writes `residuals.rds` and the segment-level `residualization_qc.tsv`.
+1. **Adjust methylation.** Fit an ordinary least squares model with an intercept for each segment. Use all non-ID covariate columns by default or use the supplied subset. Fit on the donors with an observed measurement and keep missing measurements as missing. A shared decomposition handles segments with complete measurements. The task stops for covariates missing on a required donor, a rank-deficient model, or an unfit segment. It writes `residuals.rds` and the segment-level `residualization_qc.tsv`.
 2. **Run and report the scans.** In the same Terra task, run `pickSoftThreshold()` twice on the residual matrix with pairwise complete observations. The signed and unsigned calls each compute their own correlations and use WGCNA's internal blocks. Print both 30-row tables and write `signed.tsv`, `unsigned.tsv`, `soft_threshold_scan.tsv`, and `power_recommendations.tsv`. The tables include scale-free fit, slope, truncated fit, mean, median and maximum weighted connectivity, and median connectivity divided by the number of possible neighbors. The recommendation table reports the first power with fit above `fit_cutoff` and the first that also has a negative slope. The task saves `soft_threshold_fit.png` and `connectivity.png`.
 3. **Build modules for the selected setting.** When both clustering inputs are present, a separate task calls `blockwiseModules()` once on the residual RDS. WGCNA pre-clusters the segments into blocks when the panel exceeds `cluster_max_block_size` (default 3,000). The module job saves `wgcna_modules.rds`, `module_assignments.tsv`, and `module_eigengenes.tsv`. The RDS contains the native WGCNA result under `$modules`, including `$modules$blocks`, and the configuration under `$config`. A later task can localize this RDS and use the saved module assignments and eigengenes.
 

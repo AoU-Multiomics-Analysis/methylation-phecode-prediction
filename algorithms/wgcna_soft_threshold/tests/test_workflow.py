@@ -39,7 +39,7 @@ def render(task_name, directory, inputs, localized):
 def scan_inputs(methylation, covariates):
     return {
         "methylation": methylation, "covariates": covariates, "donor_id_column": "sample_id",
-        "covariate_columns": ["age", "batch"], "categorical_covariates": ["batch"],
+        "covariate_columns": [], "categorical_covariates": ["batch"],
         "block_size": 17, "correlation": "pearson", "max_p_outliers": 0.05, "fit_cutoff": 0.8,
         "run_clustering": False, "cluster_network": "", "cluster_power": 0,
         "docker_image": "test", "cpu": 1, "memory_gb": 4, "disk_gb": 10,
@@ -139,6 +139,7 @@ class WorkflowTests(unittest.TestCase):
                 inputs = inputs.copy()
                 if task_name == "RunSoftThreshold":
                     inputs["donor_id_column"] = "donor's $(touch SHELL_RAN)"
+                    inputs["covariate_columns"] = ["age", "batch"]
                 uris = list(file_flags.values())
                 if task_name == "ClusterModules":
                     uris.append(inputs["scan_table"])
@@ -204,8 +205,10 @@ class WorkflowTests(unittest.TestCase):
         prefix = "gs://workspace-bucket/wgcna-smoke"
         image = "ghcr.io/example/wgcna@sha256:" + "a" * 64
         write_inputs(self.directory, prefix, image)
+        inputs = json.loads((self.directory / INPUTS_NAME).read_text(encoding="utf-8"))
+        self.assertNotIn(f"{DOCUMENT.workflow.name}.covariate_columns", inputs)
         values = WDL.values_from_json(
-            json.loads((self.directory / INPUTS_NAME).read_text(encoding="utf-8")),
+            inputs,
             DOCUMENT.workflow.available_inputs,
             DOCUMENT.workflow.required_inputs,
             namespace=DOCUMENT.workflow.name,
@@ -213,6 +216,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(values["methylation"].value, f"{prefix}/{BED_NAME}")
         self.assertEqual(values["covariates"].value, f"{prefix}/{COVARIATES_NAME}")
         self.assertEqual(values["docker_image"].value, image)
+        default_columns = DOCUMENT.workflow.available_inputs["covariate_columns"].expr
+        self.assertEqual(default_columns.eval(values, LocalFiles("1.0", str(self.directory))).json, [])
 
     @staticmethod
     def run_shell(command, directory, env=None):
@@ -242,9 +247,12 @@ class WorkflowTests(unittest.TestCase):
         covariates = self.directory / COVARIATES_NAME
 
         scan = self.directory / "scan"
-        result = self.run_real_task("RunSoftThreshold", scan, scan_inputs("gs://input/beta", "gs://input/covs"),
-                                    {"gs://input/beta": methylation, "gs://input/covs": covariates})
-        self.assertEqual(len(read_tsv(scan / "residualization_qc.tsv")), len(segments))
+        inputs = scan_inputs("gs://input/beta", "gs://input/covs")
+        localized = {"gs://input/beta": methylation, "gs://input/covs": covariates}
+        result = self.run_real_task("RunSoftThreshold", scan, inputs, localized)
+        self.assertRegex(result.stderr, r"Use all non-ID columns for covariate adjustment.*\bage, batch\b")
+        full_qc = read_tsv(scan / "residualization_qc.tsv")
+        self.assertEqual([row["phenotype_id"] for row in full_qc], segments)
         self.assertGreater((scan / "residuals.rds").stat().st_size, 0)
         for network in ("signed", "unsigned"):
             self.assertRegex(result.stdout.lower(), rf"\b{network}\b")
@@ -259,6 +267,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(float(row["fit_cutoff"]) == 0.8 for row in recommendations))
         for name in ("soft_threshold_fit.png", "connectivity.png"):
             self.assertGreater((scan / name).stat().st_size, 1000)
+
+        subset = self.directory / "scan_age_only"
+        subset_inputs = dict(inputs, covariate_columns=["age"], categorical_covariates=[])
+        result = self.run_real_task("RunSoftThreshold", subset, subset_inputs, localized)
+        self.assertRegex(result.stderr, r"Use the requested columns for covariate adjustment.*\bage\b")
+        subset_qc = read_tsv(subset / "residualization_qc.tsv")
+        self.assertEqual([row["phenotype_id"] for row in subset_qc], segments)
+        self.assertLess(
+            sum(float(row["residual_sd"]) for row in full_qc),
+            sum(float(row["residual_sd"]) for row in subset_qc),
+        )
 
         cluster = self.directory / "cluster"
         self.run_real_task("ClusterModules", cluster, cluster_inputs("gs://adjusted/residuals", "gs://summary/tsv"),

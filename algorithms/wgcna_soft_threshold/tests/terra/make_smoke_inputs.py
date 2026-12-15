@@ -47,7 +47,6 @@ def write_inputs(directory, gcs_prefix, image):
     inputs = {
         "methylation": f"{prefix}/{BED_NAME}",
         "covariates": f"{prefix}/{COVARIATES_NAME}",
-        "covariate_columns": ["age", "batch"],
         "categorical_covariates": ["batch"],
         "docker_image": image,
         "correlation_block_size": 17,  # Exercise three internal WGCNA blocks per scan.

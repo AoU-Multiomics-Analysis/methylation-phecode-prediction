@@ -4,7 +4,7 @@ workflow WgcnaSoftThreshold {
     input {
         File methylation
         File covariates
-        Array[String]+ covariate_columns
+        Array[String] covariate_columns = []
         String docker_image
         String donor_id_column = "sample_id"
         Array[String] categorical_covariates = []
@@ -94,7 +94,7 @@ task RunSoftThreshold {
         File methylation
         File covariates
         String donor_id_column
-        Array[String]+ covariate_columns
+        Array[String] covariate_columns
         Array[String] categorical_covariates
         Int block_size
         String correlation
