@@ -3,3 +3,11 @@ workflows:
   - name: PhecodeXMethylationCV
     subclass: WDL
     primaryDescriptorPath: /workflows/PhecodeXMethylationCV.wdl
+  - name: WgcnaSoftThreshold
+    subclass: WDL
+    primaryDescriptorPath: /algorithms/wgcna_soft_threshold/WgcnaSoftThreshold.wdl
+    readMePath: /algorithms/wgcna_soft_threshold/WGCNA_SOFT_THRESHOLD.md
+  - name: WgcnaModules
+    subclass: WDL
+    primaryDescriptorPath: /algorithms/wgcna_soft_threshold/WgcnaModules.wdl
+    readMePath: /algorithms/wgcna_soft_threshold/WGCNA_SOFT_THRESHOLD.md
