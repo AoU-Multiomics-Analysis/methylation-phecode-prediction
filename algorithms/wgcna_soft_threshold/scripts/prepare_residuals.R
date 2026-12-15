@@ -94,6 +94,21 @@ build_design <- function(path, donors, id_column, covariate_columns, categorical
     stop("Missing columns in the covariate table: ", paste(absent, collapse = ", "),
          call. = FALSE)
   }
+  use_all_covariates <- !length(covariate_columns)
+  if (use_all_covariates) {
+    covariate_columns <- setdiff(names(covariates), id_column)
+  }
+  if (!length(covariate_columns)) {
+    stop("The covariate table must contain at least one column other than the donor ID.",
+         call. = FALSE)
+  }
+  if (!all(categorical_columns %in% covariate_columns)) {
+    stop("Each categorical covariate must be included in the covariate model.", call. = FALSE)
+  }
+  mode <- if (use_all_covariates) "all non-ID columns" else "the requested columns"
+  message("Use ", mode, " for covariate adjustment (",
+          paste(covariate_columns, collapse = ", "), ").")
+
   donor_ids <- covariates[[id_column]]
   check_ids(donor_ids, nrow(covariates), "Covariate table donor IDs")
   donor_rows <- match(donors, donor_ids)
@@ -214,16 +229,16 @@ if (is.null(args$block_size) || is.na(args$block_size) || args$block_size < 1L) 
 }
 covariate_columns <- readLines(args$covariate_columns, warn = FALSE)
 categorical_columns <- readLines(args$categorical_columns, warn = FALSE)
+if (identical(covariate_columns, "")) {
+  covariate_columns <- character()
+}
 if (identical(categorical_columns, "")) {
   categorical_columns <- character()
 }
 check_ids(covariate_columns, length(covariate_columns), "Requested covariates")
 check_ids(categorical_columns, length(categorical_columns), "Requested categorical covariates")
-if (!length(covariate_columns) || args$donor_id_column %in% covariate_columns) {
-  stop("Specify at least one covariate and omit the donor ID column.", call. = FALSE)
-}
-if (!all(categorical_columns %in% covariate_columns)) {
-  stop("Each categorical covariate must also be a requested covariate.", call. = FALSE)
+if (args$donor_id_column %in% covariate_columns) {
+  stop("Omit the donor ID column from the requested covariates.", call. = FALSE)
 }
 
 methylation <- read_methylation(args$methylation)
