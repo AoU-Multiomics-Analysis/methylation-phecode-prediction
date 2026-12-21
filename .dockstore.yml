@@ -11,3 +11,7 @@ workflows:
     subclass: WDL
     primaryDescriptorPath: /algorithms/wgcna_soft_threshold/WgcnaModules.wdl
     readMePath: /algorithms/wgcna_soft_threshold/WGCNA_SOFT_THRESHOLD.md
+  - name: AncestryMethylationClock
+    subclass: WDL
+    primaryDescriptorPath: /workflows/AncestryMethylationClock.wdl
+    readMePath: /ANCESTRY_METHYLATION_CLOCK.md

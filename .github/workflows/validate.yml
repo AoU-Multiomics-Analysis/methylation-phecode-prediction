@@ -2,10 +2,10 @@ name: Validate WDL and localization
 
 on:
   pull_request:
-    paths: ['workflows/**', 'tests/test_workflow.py', '.github/workflows/validate.yml']
+    paths: ['workflows/**', 'tests/test_workflow.py', 'tests/test_ancestry_localization.py', '.github/workflows/validate.yml']
   push:
     branches: [main]
-    paths: ['workflows/**', 'tests/test_workflow.py', '.github/workflows/validate.yml']
+    paths: ['workflows/**', 'tests/test_workflow.py', 'tests/test_ancestry_localization.py', '.github/workflows/validate.yml']
 
 permissions:
   contents: read
@@ -28,3 +28,7 @@ jobs:
             WorkflowTests.test_workflow_keeps_files_typed_and_does_not_write_at_workflow_scope \
             WorkflowTests.test_localized_files_reach_R_as_literal_named_arguments \
             WorkflowTests.test_unresolved_cloud_inputs_fail_before_r_starts
+      - name: Check ancestry clock WDL and localization
+        run: |
+          "$RUNNER_TEMP/wdl-check/bin/miniwdl" check --strict workflows/AncestryMethylationClock.wdl
+          "$RUNNER_TEMP/wdl-check/bin/python" tests/test_ancestry_localization.py

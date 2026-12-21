@@ -1,5 +1,7 @@
 # Predict a PhecodeX phenotype from methylation
 
+For chronological age prediction, see the [cross-ancestry clock workflow](ANCESTRY_METHYLATION_CLOCK.md). It fits a clock in each ancestry and evaluates every clock on the same held-out samples in each target ancestry.
+
 This [WDL 1.0 workflow](workflows/PhecodeXMethylationCV.wdl) runs on Terra with managed Cromwell. It compares age-and-sex logistic regression with a logistic elastic net that uses age, sex, and MethBat methylation segments. Both models use the same samples and scoring folds.
 
 ## Prepare the three input files
@@ -62,7 +64,7 @@ Set `report_age_bands` to `true` to evaluate the same predictions within `<40`, 
 
 ## Validation
 
-GitHub Actions checks WDL 1.0 syntax, typed file localization with simulated cloud paths, and the absence of workflow-scope file writes. The container job uses synthetic samples to test both phenotype encodings before publishing. Changes to the two R scripts trigger automatic container builds. Use manual dispatch for a change to the Dockerfile alone.
+GitHub Actions checks WDL 1.0 syntax, typed file localization with simulated cloud paths, and the absence of workflow-scope file writes. The container job uses synthetic samples to test both phenotype encodings and the cross-ancestry clock before publishing. Changes to any of the six packaged R scripts trigger automatic container builds. Use manual dispatch for a change to the Dockerfile alone.
 
 ```sh
 miniwdl check workflows/PhecodeXMethylationCV.wdl
