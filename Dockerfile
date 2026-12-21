@@ -18,6 +18,8 @@ ENV PATH="/opt/conda/bin:${PATH}"
 
 USER root
 COPY --chmod=0644 scripts/run_phecode_cv.R scripts/phecode_cv_models.R /opt/phecode-cv/
+COPY --chmod=0644 scripts/run_ancestry_clock.R scripts/ancestry_cohort.R \
+    scripts/ancestry_fit.R scripts/ancestry_metrics.R /opt/phecode-cv/
 # Give runtime users search permission on the directory that COPY creates.
 RUN chmod 0755 /opt/phecode-cv
 USER $MAMBA_USER

@@ -1,15 +1,23 @@
-name: Phecode prediction container
+name: Methylation prediction container
 
 on:
   pull_request:
     paths:
       - scripts/run_phecode_cv.R
       - scripts/phecode_cv_models.R
+      - scripts/run_ancestry_clock.R
+      - scripts/ancestry_cohort.R
+      - scripts/ancestry_fit.R
+      - scripts/ancestry_metrics.R
   push:
     branches: [main]
     paths:
       - scripts/run_phecode_cv.R
       - scripts/phecode_cv_models.R
+      - scripts/run_ancestry_clock.R
+      - scripts/ancestry_cohort.R
+      - scripts/ancestry_fit.R
+      - scripts/ancestry_metrics.R
   workflow_dispatch:
 
 permissions:
@@ -55,6 +63,12 @@ jobs:
             python3 tests/test_workflow.py \
               WorkflowTests.test_cli_smoke \
               WorkflowTests.test_ragged_bed_fails_before_writing_outputs
+      - name: Test the ancestry clock with synthetic samples in the image
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/tests,target=/test,readonly" \
+            --workdir /tmp --entrypoint Rscript phecode-cv:smoke \
+            --vanilla /test/test_ancestry_clock.R /opt/phecode-cv
       - name: Save the tested image for publishing
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: docker save phecode-cv:smoke | gzip -1 > "$RUNNER_TEMP/phecode-cv-image.tar.gz"

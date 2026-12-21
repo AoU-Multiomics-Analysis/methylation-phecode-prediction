@@ -1,0 +1,14 @@
+{
+  "AncestryMethylationClock.methylation_bed": "gs://YOUR_BUCKET/clock/methbat.profile.bed.gz",
+  "AncestryMethylationClock.covariates": "gs://YOUR_BUCKET/clock/clock_covariates.tsv",
+  "AncestryMethylationClock.docker_image": "YOUR_REGISTRY/methylation-phecode-prediction@sha256:REPLACE_WITH_TESTED_DIGEST",
+  "AncestryMethylationClock.ancestry_column": "population",
+  "AncestryMethylationClock.donor_column": "person_id",
+  "AncestryMethylationClock.ancestries": [],
+  "AncestryMethylationClock.balance_training": false,
+  "AncestryMethylationClock.test_fraction": 0.2,
+  "AncestryMethylationClock.folds": 5,
+  "AncestryMethylationClock.seed": 123,
+  "AncestryMethylationClock.alpha": 0.5,
+  "AncestryMethylationClock.bootstrap_reps": 1000
+}
